@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
+from ..analysis.ai_chat import answer_incident_question
 from ..analysis.code_context import resolve_code_context
 from ..analysis.fix_advisor import build_fix_suggestion
 from ..analysis.scoring import DEFAULT_WEIGHTS
@@ -27,6 +28,8 @@ from ..schemas import (
     FeedbackIn,
     FeedbackOut,
     FixSuggestionOut,
+    IncidentAskIn,
+    IncidentAskOut,
     IncidentDetailOut,
     IncidentStatusIn,
     IncidentSummaryOut,
@@ -386,4 +389,45 @@ def get_incident_fix_suggestions(
         verification_steps=sug.verification_steps,
         blast_radius_services=sug.blast_radius_services,
         downstream_error_count=sug.downstream_error_count,
+    )
+
+
+@router.post("/{incident_id}/ask", response_model=IncidentAskOut)
+def ask_incident_ai(
+    incident_id: int,
+    payload: IncidentAskIn,
+    db: Session = Depends(get_db),
+) -> IncidentAskOut:
+    """Interactive grounded AI Q&A about an incident's root cause, code, timeline, or fix."""
+    inc = db.query(Incident).filter(Incident.id == incident_id).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    cands = (
+        db.query(RootCauseCandidate)
+        .filter(RootCauseCandidate.incident_id == incident_id)
+        .order_by(RootCauseCandidate.rank.asc())
+        .all()
+    )
+    events = (
+        db.query(LogEvent)
+        .join(IncidentEvent, IncidentEvent.event_id == LogEvent.id)
+        .filter(IncidentEvent.incident_id == incident_id)
+        .order_by(LogEvent.timestamp.asc(), LogEvent.line_number.asc())
+        .all()
+    )
+    code_ctxs = []
+    for ev in events:
+        if ev.file_ref:
+            ctx = resolve_code_context(ev.file_ref)
+            if ctx is not None:
+                code_ctxs.append(ctx)
+                break
+    fix = build_fix_suggestion(cands[0] if cands else None, events)
+    reply = answer_incident_question(payload.question, inc, cands, events, code_ctxs, fix)
+    return IncidentAskOut(
+        answer=reply.answer,
+        cited_event_ids=reply.cited_event_ids,
+        suggested_followups=reply.suggested_followups,
+        mode=reply.mode,
     )

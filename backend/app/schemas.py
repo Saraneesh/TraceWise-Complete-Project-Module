@@ -280,3 +280,14 @@ class WorkspaceAnalyticsOut(BaseModel):
     by_status: dict[str, int]
     top_failing_services: list[ServiceStatOut]
     error_timeline: list[TimelineBucketOut] = Field(default_factory=list)
+
+
+class IncidentAskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+
+
+class IncidentAskOut(BaseModel):
+    answer: str
+    cited_event_ids: list[int]
+    suggested_followups: list[str]
+    mode: str = "grounded_assistant"
