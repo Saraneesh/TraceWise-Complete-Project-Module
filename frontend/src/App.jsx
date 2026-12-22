@@ -107,6 +107,15 @@ export default function App() {
   const [analytics, setAnalytics] = useState(null);
   const [streamConnected, setStreamConnected] = useState(false);
   const [liveBanner, setLiveBanner] = useState("");
+  const [theme, setTheme] = useState("dark");
+
+  // Log Explorer state
+  const [explorerEvents, setExplorerEvents] = useState([]);
+  const [expSearch, setExpSearch] = useState("");
+  const [expSeverity, setExpSeverity] = useState("");
+  const [expMalformedOnly, setExpMalformedOnly] = useState(false);
+  const [expRedactedOnly, setExpRedactedOnly] = useState(false);
+  const [runningJavaDemo, setRunningJavaDemo] = useState(false);
 
   // Upload & OTel state
   const [file, setFile] = useState(null);
@@ -149,13 +158,14 @@ export default function App() {
   }
 
   async function loadWorkspaceData(wsId) {
-    const [wsRes, incRes, tokRes, hookRes, alertRes, anaRes] = await Promise.all([
+    const [wsRes, incRes, tokRes, hookRes, alertRes, anaRes, evRes] = await Promise.all([
       fetch(`${API_BASE}/workspaces/${wsId}`),
       fetch(`${API_BASE}/incidents?workspace_id=${wsId}`),
       fetch(`${API_BASE}/workspaces/${wsId}/tokens`),
       fetch(`${API_BASE}/workspaces/${wsId}/webhooks`),
       fetch(`${API_BASE}/workspaces/${wsId}/alerts`),
       fetch(`${API_BASE}/workspaces/${wsId}/analytics`),
+      fetch(`${API_BASE}/workspaces/${wsId}/events?limit=200`),
     ]);
     if (wsRes.ok) setWorkspace(await wsRes.json());
     if (incRes.ok) setIncidents(await incRes.json());
@@ -163,7 +173,22 @@ export default function App() {
     if (hookRes.ok) setWebhooks(await hookRes.json());
     if (alertRes.ok) setAlerts(await alertRes.json());
     if (anaRes.ok) setAnalytics(await anaRes.json());
+    if (evRes.ok) setExplorerEvents(await evRes.json());
   }
+
+  async function loadExplorerEvents() {
+    const params = new URLSearchParams({ limit: "200" });
+    if (expSeverity) params.set("severity", expSeverity);
+    if (expSearch.trim()) params.set("search", expSearch.trim());
+    if (expMalformedOnly) params.set("malformed_only", "true");
+    if (expRedactedOnly) params.set("redacted_only", "true");
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/events?${params.toString()}`);
+    if (res.ok) setExplorerEvents(await res.json());
+  }
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
 
   async function openIncident(incId) {
     const [detRes, tlRes, ctxRes, fixRes] = await Promise.all([
@@ -377,6 +402,20 @@ export default function App() {
     }
   }
 
+  async function handleRunJavaDemo() {
+    setRunningJavaDemo(true);
+    try {
+      const res = await fetch(`${API_BASE}/demo/run-java?workspace_id=${activeWsId}`, { method: "POST" });
+      if (res.ok) {
+        await loadWorkspaceData(activeWsId);
+        setLiveBanner("Executed real JVM OrderServiceDemo.java and ingested stdout logs!");
+        setTab("incidents");
+      }
+    } finally {
+      setRunningJavaDemo(false);
+    }
+  }
+
   async function handleIncidentStatusChange(newStatus) {
     if (!selectedIncident) return;
     const res = await fetch(`${API_BASE}/incidents/${selectedIncident.id}/status`, {
@@ -518,11 +557,20 @@ export default function App() {
   return (
     <div className="layout">
       <aside className="sidebar">
-        <div className="brand">
-          Trace<span>Wise</span>
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+          <div className="brand" style={{ marginBottom: 0 }}>
+            Trace<span>Wise</span>
+          </div>
+          <button
+            className="btn btn-secondary"
+            style={{ padding: "4px 8px", fontSize: 11 }}
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          >
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
         </div>
         <div className="brand-sub">
-          v4.0 &middot;{" "}
+          v5.0 &middot;{" "}
           <span style={{ color: streamConnected ? "var(--ok)" : "var(--muted)" }}>
             {streamConnected ? "Live SSE Connected" : "Offline"}
           </span>
@@ -537,8 +585,11 @@ export default function App() {
           ))}
         </select>
 
-        <button className="btn" style={{ marginTop: 8, marginBottom: 8 }} onClick={handleSimulateCascade} disabled={simulating}>
+        <button className="btn" style={{ marginTop: 8 }} onClick={handleSimulateCascade} disabled={simulating}>
           {simulating ? "Simulating..." : "Simulate Live Cascade"}
+        </button>
+        <button className="btn btn-secondary" style={{ marginBottom: 8 }} onClick={handleRunJavaDemo} disabled={runningJavaDemo}>
+          {runningJavaDemo ? "Running JVM..." : "Run Real Java Demo"}
         </button>
 
         <button className={`nav-btn ${tab === "analytics" ? "active" : ""}`} onClick={() => setTab("analytics")}>
@@ -546,6 +597,9 @@ export default function App() {
         </button>
         <button className={`nav-btn ${tab === "upload" ? "active" : ""}`} onClick={() => setTab("upload")}>
           Upload &amp; OTel
+        </button>
+        <button className={`nav-btn ${tab === "explorer" ? "active" : ""}`} onClick={() => { setTab("explorer"); loadExplorerEvents(); }}>
+          Log Explorer ({explorerEvents.length})
         </button>
         <button className={`nav-btn ${tab === "incidents" ? "active" : ""}`} onClick={() => setTab("incidents")}>
           Incidents ({incidents.length})
@@ -593,9 +647,20 @@ export default function App() {
             <div className="card">
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <h2 style={{ margin: 0 }}>Workspace Observability Analytics</h2>
-                <button className="btn btn-secondary" onClick={() => loadWorkspaceData(activeWsId)}>
-                  Refresh
-                </button>
+                <div className="row">
+                  <a
+                    className="btn btn-secondary"
+                    style={{ textDecoration: "none" }}
+                    href={`${API_BASE}/workspaces/${activeWsId}/export.json`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Export JSON Report
+                  </a>
+                  <button className="btn btn-secondary" onClick={() => loadWorkspaceData(activeWsId)}>
+                    Refresh
+                  </button>
+                </div>
               </div>
               {analytics && (
                 <div className="kpi-grid">
@@ -785,6 +850,78 @@ export default function App() {
           </>
         )}
 
+        {tab === "explorer" && (
+          <div className="card">
+            <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
+              <h2 style={{ margin: 0 }}>Workspace Log Explorer</h2>
+              <div className="row">
+                <input
+                  type="text"
+                  placeholder="Search raw log..."
+                  value={expSearch}
+                  onChange={(e) => setExpSearch(e.target.value)}
+                />
+                <select value={expSeverity} onChange={(e) => setExpSeverity(e.target.value)}>
+                  <option value="">All Severities</option>
+                  <option value="INFO">INFO</option>
+                  <option value="WARN">WARN</option>
+                  <option value="ERROR">ERROR</option>
+                  <option value="UNKNOWN">UNKNOWN</option>
+                </select>
+                <label style={{ fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={expMalformedOnly}
+                    onChange={(e) => setExpMalformedOnly(e.target.checked)}
+                  />{" "}
+                  Malformed
+                </label>
+                <label style={{ fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={expRedactedOnly}
+                    onChange={(e) => setExpRedactedOnly(e.target.checked)}
+                  />{" "}
+                  Redacted
+                </label>
+                <button className="btn btn-secondary" onClick={loadExplorerEvents}>
+                  Apply
+                </button>
+              </div>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Line</th>
+                  <th>Severity</th>
+                  <th>Service</th>
+                  <th>Flags</th>
+                  <th>Message</th>
+                </tr>
+              </thead>
+              <tbody>
+                {explorerEvents.map((ev) => (
+                  <tr key={ev.id}>
+                    <td>#{ev.id}</td>
+                    <td>{ev.line_number}</td>
+                    <td>
+                      <SeverityBadge severity={ev.severity} />
+                    </td>
+                    <td className="mono">{ev.service_name}</td>
+                    <td>
+                      {ev.was_redacted && <span className="badge badge-warn">REDACTED</span>}{" "}
+                      {ev.is_malformed && <span className="badge badge-error">MALFORMED</span>}{" "}
+                      {ev.out_of_order && <span className="badge badge-info">OUT-OF-ORDER</span>}
+                    </td>
+                    <td className="mono">{ev.raw_line}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         {tab === "incidents" && (
           <div className="card">
             <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
@@ -939,6 +1076,23 @@ export default function App() {
                       <li key={i}>{ev}</li>
                     ))}
                   </ul>
+                  {cand.signal_breakdown && Object.keys(cand.signal_breakdown).length > 0 && (
+                    <div className="row" style={{ marginBottom: 10, gap: 8 }}>
+                      {Object.entries(cand.signal_breakdown).map(([sig, val]) => (
+                        <span
+                          key={sig}
+                          className="badge"
+                          style={{
+                            background: val > 0 ? "rgba(79, 140, 255, 0.2)" : "rgba(147, 161, 194, 0.1)",
+                            color: val > 0 ? "var(--accent)" : "var(--muted)",
+                            fontSize: 11,
+                          }}
+                        >
+                          {sig}: +{Number(val).toFixed(2)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="row">
                     <button className="btn btn-secondary" onClick={() => setHighlightedEventId(cand.event_id)}>
                       Inspect Event #{cand.event_id}

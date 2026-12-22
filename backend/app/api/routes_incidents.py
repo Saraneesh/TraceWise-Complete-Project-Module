@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..analysis.code_context import resolve_code_context
 from ..analysis.fix_advisor import build_fix_suggestion
+from ..analysis.scoring import DEFAULT_WEIGHTS
 from ..database import get_db
 from ..models import (
     AlertDelivery,
@@ -17,6 +18,7 @@ from ..models import (
     IncidentEvent,
     LogEvent,
     RootCauseCandidate,
+    Workspace,
 )
 from ..schemas import (
     AnalysisReportOut,
@@ -121,11 +123,42 @@ def export_incident_markdown(incident_id: int, db: Session = Depends(get_db)) ->
     return "\n".join(lines)
 
 
+def _compute_signal_breakdown(evidence: list[str], weights: dict[str, float]) -> dict[str, float]:
+    joined = " ".join(evidence).lower()
+    breakdown: dict[str, float] = {
+        "trace_linkage": 0.0,
+        "temporal_order": 0.0,
+        "dependency_direction": 0.0,
+        "anomaly_strength": 0.0,
+        "recurrence": 0.0,
+    }
+    if "shares trace_id" in joined:
+        breakdown["trace_linkage"] = weights["trace_linkage"]
+    elif "has trace_id" in joined:
+        breakdown["trace_linkage"] = round(weights["trace_linkage"] * 0.5, 3)
+
+    if "earliest failure" in joined or "only failure" in joined:
+        breakdown["temporal_order"] = weights["temporal_order"]
+    elif "earliest incident timestamp" in joined:
+        breakdown["temporal_order"] = round(weights["temporal_order"] * 0.75, 3)
+
+    if "upstream dependency" in joined:
+        breakdown["dependency_direction"] = weights["dependency_direction"]
+    if "anomalous" in joined:
+        breakdown["anomaly_strength"] = weights["anomaly_strength"]
+    if "recurred" in joined:
+        breakdown["recurrence"] = weights["recurrence"]
+    return breakdown
+
+
 @router.get("/{incident_id}", response_model=IncidentDetailOut)
 def get_incident_details(incident_id: int, db: Session = Depends(get_db)) -> IncidentDetailOut:
     inc = db.query(Incident).filter(Incident.id == incident_id).first()
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found")
+
+    ws = db.query(Workspace).filter(Workspace.id == inc.workspace_id).first()
+    weights = {**DEFAULT_WEIGHTS, **(ws.scoring_weights or {})} if ws else dict(DEFAULT_WEIGHTS)
 
     cands = (
         db.query(RootCauseCandidate)
@@ -160,6 +193,7 @@ def get_incident_details(incident_id: int, db: Session = Depends(get_db)) -> Inc
                 candidate_cause=c.candidate_cause,
                 score=c.score,
                 evidence=c.evidence_json or [],
+                signal_breakdown=_compute_signal_breakdown(c.evidence_json or [], weights),
             )
             for c in cands
         ],
@@ -210,6 +244,9 @@ def get_root_causes(incident_id: int, db: Session = Depends(get_db)) -> RootCaus
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found")
 
+    ws = db.query(Workspace).filter(Workspace.id == inc.workspace_id).first()
+    weights = {**DEFAULT_WEIGHTS, **(ws.scoring_weights or {})} if ws else dict(DEFAULT_WEIGHTS)
+
     cands = (
         db.query(RootCauseCandidate)
         .filter(RootCauseCandidate.incident_id == incident_id)
@@ -228,6 +265,7 @@ def get_root_causes(incident_id: int, db: Session = Depends(get_db)) -> RootCaus
                 candidate_cause=c.candidate_cause,
                 score=c.score,
                 evidence=c.evidence_json or [],
+                signal_breakdown=_compute_signal_breakdown(c.evidence_json or [], weights),
             )
             for c in cands
         ],

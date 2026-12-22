@@ -59,6 +59,7 @@ class RootCauseCandidateOut(BaseModel):
     candidate_cause: str
     score: float
     evidence: list[str]
+    signal_breakdown: dict[str, float] = Field(default_factory=dict)
 
 
 class IncidentSummaryOut(BaseModel):

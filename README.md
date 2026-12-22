@@ -18,6 +18,12 @@ Instead of merely detecting that an exception occurred, TraceWise correlates log
 - **Stage C — Transparent Candidate Scoring:** Combines Trace Linkage (`0.30`), Temporal Order (`0.20`), Dependency Direction (`0.20`), Anomaly Strength (`0.15`), and Recurrence (`0.15`) into a ranked confidence indicator with clickable supporting evidence.
 - **Stage D — Grounded Explanation:** Generates summaries and recommended checks citing validated `event_id`s, while surfacing uncertainty and limitations (such as missing `trace_id`s or out-of-order timestamps).
 
+## What's New in v5.0
+- **Workspace Log Explorer (`GET /api/v1/workspaces/{id}/events`)**: Search all parsed, malformed, redacted, and out-of-order log lines with filter badges directly in the UI.
+- **White-Box Signal Breakdown Matrix**: Every root-cause candidate now exposes exact per-signal point contributions (`trace_linkage`, `temporal_order`, `dependency_direction`, `anomaly_strength`, `recurrence`).
+- **One-Click Real JVM Demo (`POST /api/v1/demo/run-java`)**: Executes `OrderServiceDemo.java` on the host JVM and ingests its real stdout failure chain in one click.
+- **Workspace JSON Export & Dark/Light Theme Toggle**: Download full workspace analytics + incident reports (`GET /api/v1/workspaces/{id}/export.json`) and switch Dark/Light themes in the UI.
+
 ## What's New in v4.1
 - **Raw Log & Stack Trace Sandbox (`POST /api/v1/uploads/raw`)**: Paste logs or stack traces directly in the browser UI for instant root-cause analysis.
 - **Clickable Cited Evidence & Cascade Chain Strip**: Jump directly from `Event #id` citations to raw log lines and inspect the `root -> downstream` cascade flow.

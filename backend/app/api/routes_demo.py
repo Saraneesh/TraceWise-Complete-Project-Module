@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import subprocess
 import uuid
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..analysis.pipeline import run_analysis_pipeline
 from ..database import get_db
 from ..models import LogEvent, Service
 from ..parser.normalizer import normalize_message
-from .routes_uploads import _ensure_default_workspace
+from .routes_uploads import _ensure_default_workspace, _ingest_log_text
 
 router = APIRouter(tags=["demo-and-evaluation"])
 
@@ -82,6 +84,55 @@ def simulate_live_cascade(workspace_id: int = 1, db: Session = Depends(get_db)) 
         "trace_id": trace_id,
         "events_created": len(created),
         "incident_ids": [i.id for i in incidents],
+    }
+
+
+@router.post("/demo/run-java", status_code=201)
+def run_real_java_demo(workspace_id: int = 1, db: Session = Depends(get_db)) -> dict:
+    """Execute OrderServiceDemo.java on the local JVM and ingest its real stdout logs."""
+    _ensure_default_workspace(db, workspace_id)
+    demo_src = Path("demo_java/OrderServiceDemo.java")
+    build_dir = Path("demo_java/build")
+    if not demo_src.exists():
+        raise HTTPException(status_code=404, detail="demo_java/OrderServiceDemo.java not found")
+
+    try:
+        build_dir.mkdir(parents=True, exist_ok=True)
+        class_file = build_dir / "OrderServiceDemo.class"
+        if not class_file.exists():
+            comp = subprocess.run(
+                ["javac", "-d", str(build_dir), str(demo_src)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if comp.returncode != 0:
+                raise HTTPException(status_code=500, detail=f"Java compile failed: {comp.stderr}")
+
+        proc = subprocess.run(
+            ["java", "-cp", str(build_dir), "OrderServiceDemo"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise HTTPException(status_code=500, detail=f"Java execution failed: {proc.stderr}")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=f"Java JDK not installed on host: {exc}") from exc
+
+    upload_res = _ingest_log_text(
+        db,
+        workspace_id=workspace_id,
+        filename="java_OrderServiceDemo.log",
+        storage_path="demo_java/OrderServiceDemo",
+        text=proc.stdout,
+    )
+    return {
+        "source": "OrderServiceDemo.java",
+        "stdout_lines": len(proc.stdout.splitlines()),
+        "upload": upload_res.model_dump(),
     }
 
 

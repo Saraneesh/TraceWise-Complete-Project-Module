@@ -28,6 +28,8 @@ from ..schemas import (
     ApiTokenIn,
     ApiTokenOut,
     CalibrationOut,
+    IncidentSummaryOut,
+    LogEventOut,
     RetentionPurgeOut,
     ServiceDependencyIn,
     ServiceStatOut,
@@ -317,3 +319,49 @@ def purge_old_logs(
         deleted_uploads=deleted_uploads,
         retention_days=days,
     )
+
+
+@router.get("/{workspace_id}/events", response_model=list[LogEventOut])
+def list_workspace_events(
+    workspace_id: int,
+    severity: str | None = Query(None),
+    service: str | None = Query(None),
+    search: str | None = Query(None),
+    malformed_only: bool = Query(False),
+    redacted_only: bool = Query(False),
+    limit: int = Query(200, ge=1, le=500),
+    db: Session = Depends(get_db),
+) -> list[LogEventOut]:
+    """Search and inspect all parsed/malformed/redacted log events in a workspace."""
+    _ensure_default_workspace(db, workspace_id)
+    query = db.query(LogEvent).filter(LogEvent.workspace_id == workspace_id)
+    if severity:
+        query = query.filter(LogEvent.severity == severity.upper())
+    if service:
+        query = query.filter(LogEvent.service_name == service)
+    if search:
+        query = query.filter(LogEvent.raw_line.ilike(f"%{search.strip()}%"))
+    if malformed_only:
+        query = query.filter(LogEvent.is_malformed.is_(True))
+    if redacted_only:
+        query = query.filter(LogEvent.was_redacted.is_(True))
+    rows = query.order_by(LogEvent.id.desc()).limit(limit).all()
+    return [LogEventOut.model_validate(r) for r in rows]
+
+
+@router.get("/{workspace_id}/export.json")
+def export_workspace_json(workspace_id: int, db: Session = Depends(get_db)) -> dict:
+    """Export workspace topology, analytics KPIs, and incidents as structured JSON."""
+    ws = get_workspace(workspace_id, db)
+    analytics = get_workspace_analytics(workspace_id, db)
+    incidents = (
+        db.query(Incident)
+        .filter(Incident.workspace_id == workspace_id)
+        .order_by(Incident.id.desc())
+        .all()
+    )
+    return {
+        "workspace": ws.model_dump(),
+        "analytics": analytics.model_dump(),
+        "incidents": [IncidentSummaryOut.model_validate(i).model_dump() for i in incidents],
+    }

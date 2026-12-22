@@ -11,6 +11,19 @@
   --ok: #34d399;
 }
 
+[data-theme="light"] {
+  --bg: #f4f6fb;
+  --panel: #ffffff;
+  --panel-2: #eef2f9;
+  --border: #d5deee;
+  --text: #162038;
+  --muted: #5a6a8c;
+  --accent: #2563eb;
+  --error: #dc2626;
+  --warn: #d97706;
+  --ok: #059669;
+}
+
 * {
   box-sizing: border-box;
 }

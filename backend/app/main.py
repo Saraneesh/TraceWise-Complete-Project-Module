@@ -32,7 +32,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="TraceWise — AI Software Bug Root-Cause Assistant",
-    version="4.0.0",
+    version="5.0.0",
     lifespan=lifespan,
 )
 
