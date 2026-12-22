@@ -12,7 +12,9 @@ from ..models import (
     LogEvent,
     RootCauseCandidate,
     Service,
+    Workspace,
 )
+from .alerts import dispatch_incident_alerts
 from .anomaly import detect_anomalies
 from .correlation import build_dependency_map
 from .explainer import generate_explanation
@@ -29,6 +31,8 @@ def run_analysis_pipeline(
     if not new_events:
         return []
 
+    ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
+    custom_weights = ws.scoring_weights if (ws and ws.scoring_weights) else None
     services = db.query(Service).filter(Service.workspace_id == workspace_id).all()
     deps_map = build_dependency_map([(s.service_name, s.depends_on or []) for s in services])
 
@@ -54,6 +58,7 @@ def run_analysis_pipeline(
             deps_map=deps_map,
             anomalous_services=anomaly_result.anomalous_services,
             historical_sig_counts=hist_counts,
+            weights=custom_weights,
         )
         top_candidate = scored[0] if scored else None
         timestamps = [e.timestamp for e in group.events if e.timestamp is not None]
@@ -112,6 +117,7 @@ def run_analysis_pipeline(
             )
         )
         created_incidents.append(incident)
+        dispatch_incident_alerts(db, workspace_id, incident)
 
     db.commit()
     for inc in created_incidents:

@@ -18,6 +18,13 @@ Instead of merely detecting that an exception occurred, TraceWise correlates log
 - **Stage C — Transparent Candidate Scoring:** Combines Trace Linkage (`0.30`), Temporal Order (`0.20`), Dependency Direction (`0.20`), Anomaly Strength (`0.15`), and Recurrence (`0.15`) into a ranked confidence indicator with clickable supporting evidence.
 - **Stage D — Grounded Explanation:** Generates summaries and recommended checks citing validated `event_id`s, while surfacing uncertainty and limitations (such as missing `trace_id`s or out-of-order timestamps).
 
+## What's New in v3.0
+- **Authentication & Multi-Workspace Support**: PBKDF2-SHA256 developer accounts (`/api/v1/auth/register`, `/login`, `/me`) and workspace creation/switching (`/api/v1/workspaces`).
+- **OpenTelemetry (OTLP JSON & W3C `traceparent`) Ingestion**: `POST /api/v1/otel/traces` parses `resourceSpans` and correlates distributed error spans automatically.
+- **Incident Lifecycle & Postmortem Export**: Update incident status (`analysed` $\rightarrow$ `investigating` $\rightarrow$ `resolved` $\rightarrow$ `ignored`) and export Markdown postmortems (`GET /api/v1/incidents/{id}/report.md`).
+- **Webhook Alerting & Feedback Calibration**: Configure Slack/webhook alerts (`/webhooks`, `/alerts`) and calibrate Stage C scoring weights from confirmed developer feedback (`POST /api/v1/workspaces/{id}/calibrate`).
+- **30-Scenario Evaluation Suite**: 25 core scenarios + 5 unseen edge cases (clock skew, JSON cascades, secret redaction, mixed noise).
+
 ## What's New in v2.0
 - **Source Code & Git Context (`GET /api/v1/incidents/{id}/code-context`)**: Safely resolves `file:line` stack trace references to local source snippets and recent `git log` commits inside Incident Details.
 - **Grounded LLM Mode (Stage D)**: Optional OpenAI-compatible explanation (`TRACEWISE_OPENAI_API_KEY`, `TRACEWISE_OPENAI_BASE_URL`) with strict `[Event #id]` validation that rejects hallucinated event references.

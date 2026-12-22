@@ -29,6 +29,8 @@ def run_evaluation() -> dict:
     parsed_ok = 0
     top1_hits = 0
     top3_hits = 0
+    unseen_total = 0
+    unseen_top1 = 0
     explain_total = 0
     explain_valid = 0
     spike_tp = 0
@@ -87,8 +89,13 @@ def run_evaluation() -> dict:
 
         all_candidates.sort(key=lambda c: -c.score)
         top_services = [c.event.service_name for c in all_candidates]
-        if top_services and top_services[0] == sc.expected_root_service:
+        is_top1 = bool(top_services and top_services[0] == sc.expected_root_service)
+        if is_top1:
             top1_hits += 1
+        if sc.category.startswith("unseen_"):
+            unseen_total += 1
+            if is_top1:
+                unseen_top1 += 1
         if sc.expected_root_service in top_services[:3]:
             top3_hits += 1
 
@@ -99,9 +106,11 @@ def run_evaluation() -> dict:
 
     report = {
         "scenarios_evaluated": n,
+        "unseen_scenarios": unseen_total,
         "total_log_lines": total_lines,
         "parsing_accuracy": round(parsed_ok / total_lines, 4),
         "root_cause_top1_accuracy": round(top1_hits / n, 4),
+        "unseen_top1_accuracy": round(unseen_top1 / unseen_total, 4) if unseen_total else 0.0,
         "root_cause_top3_accuracy": round(top3_hits / n, 4),
         "anomaly_precision": round(precision, 4),
         "anomaly_recall": round(recall, 4),

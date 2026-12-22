@@ -111,6 +111,88 @@ def build_scenarios() -> list[EvalScenario]:
             )
         )
 
+    # 26-30: Unseen / edge-case scenarios (clock skew, JSON cascade, secret redaction, auth cascade, mixed noise)
+    scenarios.append(
+        EvalScenario(
+            id="unseen-26",
+            category="unseen_clock_skew",
+            description="Out-of-order timestamps where payment failure arrives late in log file",
+            expected_root_service="payment-service",
+            expected_root_exception="TimeoutError",
+            lines=[
+                f"{ts(20)} ERROR order-service OrderException: Order aborted trace_id=trace-skew-26",
+                f"{ts(17)} ERROR payment-service TimeoutError: Delayed flush timeout trace_id=trace-skew-26",
+            ],
+        )
+    )
+    scenarios.append(
+        EvalScenario(
+            id="unseen-27",
+            category="unseen_json_cascade",
+            description="JSON structured logs across auth-service and api-gateway",
+            expected_root_service="auth-service",
+            expected_root_exception="AuthenticationError",
+            lines=[
+                json.dumps({
+                    "timestamp": "2026-12-22T10:05:01Z",
+                    "service": "auth-service",
+                    "severity": "ERROR",
+                    "message": "Token verification failed",
+                    "exception_type": "AuthenticationError",
+                    "trace_id": "trace-unseen-27",
+                }),
+                json.dumps({
+                    "timestamp": "2026-12-22T10:05:02Z",
+                    "service": "api-gateway",
+                    "severity": "ERROR",
+                    "message": "Upstream 401 from auth-service",
+                    "exception_type": "GatewayError",
+                    "trace_id": "trace-unseen-27",
+                }),
+            ],
+        )
+    )
+    scenarios.append(
+        EvalScenario(
+            id="unseen-28",
+            category="unseen_secret_redaction",
+            description="Error cascade containing API key & email that must be redacted",
+            expected_root_service="payment-service",
+            expected_root_exception="TimeoutError",
+            lines=[
+                f"{ts(1)} ERROR payment-service TimeoutError: Stripe api_key=sk-live-secret123456 failed for bob@example.com trace_id=trace-sec-28",
+                f"{ts(2)} ERROR order-service OrderException: Checkout failed trace_id=trace-sec-28",
+            ],
+        )
+    )
+    scenarios.append(
+        EvalScenario(
+            id="unseen-29",
+            category="unseen_unrelated_noise",
+            description="Unrelated WARN noise alongside a genuine db-pool -> payment-service cascade",
+            expected_root_service="db-pool",
+            expected_root_exception="SQLException",
+            lines=[
+                f"{ts(0)} WARN auth-service Slow password hash",
+                f"{ts(3)} ERROR db-pool SQLException: Deadlock detected trace_id=trace-mix-29",
+                f"{ts(4)} ERROR payment-service PaymentException: Transaction rolled back trace_id=trace-mix-29",
+            ],
+        )
+    )
+    scenarios.append(
+        EvalScenario(
+            id="unseen-30",
+            category="unseen_auth_cascade",
+            description="Auth service failure propagating to api-gateway",
+            expected_root_service="auth-service",
+            expected_root_exception="TimeoutError",
+            lines=[
+                f"{ts(1)} ERROR auth-service TimeoutError: LDAP lookup timed out trace_id=trace-auth-30",
+                f"{ts(2)} ERROR api-gateway GatewayError: Auth upstream unreachable trace_id=trace-auth-30",
+            ],
+        )
+    )
+
     return scenarios
 
 

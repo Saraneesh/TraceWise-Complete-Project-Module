@@ -109,6 +109,7 @@ def test_evaluation_endpoint():
         res = client.get("/api/v1/evaluation/run")
         assert res.status_code == 200
         data = res.json()
-        assert data["scenarios_evaluated"] == 25
+        assert data["scenarios_evaluated"] == 30
+        assert data["unseen_scenarios"] == 5
         assert data["parsing_accuracy"] == 1.0
         assert data["root_cause_top1_accuracy"] >= 0.9

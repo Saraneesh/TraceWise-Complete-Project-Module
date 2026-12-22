@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from ..analysis.code_context import resolve_code_context
@@ -22,6 +23,7 @@ from ..schemas import (
     FeedbackIn,
     FeedbackOut,
     IncidentDetailOut,
+    IncidentStatusIn,
     IncidentSummaryOut,
     LogEventOut,
     RootCauseCandidateOut,
@@ -36,6 +38,8 @@ def list_incidents(
     workspace_id: int = Query(1),
     severity: str | None = Query(None),
     service: str | None = Query(None),
+    status: str | None = Query(None),
+    search: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> list[IncidentSummaryOut]:
     query = db.query(Incident).filter(Incident.workspace_id == workspace_id)
@@ -43,7 +47,61 @@ def list_incidents(
         query = query.filter(Incident.severity == severity.upper())
     if service:
         query = query.filter(Incident.primary_service == service)
+    if status:
+        query = query.filter(Incident.status == status.lower())
+    if search:
+        query = query.filter(Incident.title.ilike(f"%{search.strip()}%"))
     return query.order_by(Incident.id.desc()).all()
+
+
+@router.patch("/{incident_id}/status", response_model=IncidentSummaryOut)
+def update_incident_status(
+    incident_id: int,
+    payload: IncidentStatusIn,
+    db: Session = Depends(get_db),
+) -> IncidentSummaryOut:
+    inc = db.query(Incident).filter(Incident.id == incident_id).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    inc.status = payload.status
+    db.commit()
+    db.refresh(inc)
+    return inc
+
+
+@router.get("/{incident_id}/report.md", response_class=PlainTextResponse)
+def export_incident_markdown(incident_id: int, db: Session = Depends(get_db)) -> str:
+    """Export an incident postmortem report in Markdown format."""
+    detail = get_incident_details(incident_id, db)
+    lines = [
+        f"# Incident #{detail.id}: {detail.title}",
+        "",
+        f"- **Status:** {detail.status}",
+        f"- **Severity:** {detail.severity}",
+        f"- **Primary Service:** `{detail.primary_service}`",
+        f"- **Event Count:** {detail.event_count}",
+        f"- **First Seen (UTC):** {detail.first_seen.isoformat() if detail.first_seen else 'N/A'}",
+        "",
+    ]
+    if detail.report:
+        lines.extend(["## Executive Summary", detail.report.summary, ""])
+    if detail.candidates:
+        lines.append("## Ranked Root-Cause Candidates")
+        for c in detail.candidates:
+            lines.append(f"### Rank #{c.rank}: `{c.service}` — {c.candidate_cause} (Score: {c.score:.2f})")
+            for ev in c.evidence:
+                lines.append(f"- {ev}")
+            lines.append("")
+    if detail.report and detail.report.recommendations:
+        lines.append("## Recommended Next Checks")
+        for rec in detail.report.recommendations:
+            lines.append(f"- {rec}")
+        lines.append("")
+    if detail.limitations:
+        lines.append("## Limitations & Uncertainty")
+        for lim in detail.limitations:
+            lines.append(f"- {lim}")
+    return "\n".join(lines)
 
 
 @router.get("/{incident_id}", response_model=IncidentDetailOut)

@@ -13,8 +13,21 @@ function SeverityBadge({ severity }) {
   return <span className={`badge ${cls}`}>{s}</span>;
 }
 
+function StatusBadge({ status }) {
+  const st = (status || "analysed").toLowerCase();
+  const cls =
+    st === "resolved"
+      ? "badge-ok"
+      : st === "investigating"
+      ? "badge-warn"
+      : st === "ignored"
+      ? "badge-error"
+      : "badge-info";
+  return <span className={`badge ${cls}`}>{st}</span>;
+}
+
 function computeGraphLayout(services) {
-  if (!services?.length) return { nodes: [], edges: [] };
+  if (!services?.length) return { nodes: [], edges: [], positions: {} };
   const names = new Set(services.map((s) => s.service_name));
   services.forEach((s) => (s.depends_on || []).forEach((d) => names.add(d)));
   const allNames = [...names];
@@ -69,18 +82,34 @@ function computeGraphLayout(services) {
 
 export default function App() {
   const [tab, setTab] = useState("upload");
+  const [workspaces, setWorkspaces] = useState([]);
+  const [activeWsId, setActiveWsId] = useState(1);
+  const [newWsName, setNewWsName] = useState("");
+  const [workspace, setWorkspace] = useState(null);
+
+  // Auth state
+  const [authUser, setAuthUser] = useState(null);
+  const [authMode, setAuthMode] = useState("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authName, setAuthName] = useState("");
+  const [authMsg, setAuthMsg] = useState("");
+
+  // Incidents & Details
   const [incidents, setIncidents] = useState([]);
+  const [incSearch, setIncSearch] = useState("");
+  const [incStatusFilter, setIncStatusFilter] = useState("");
   const [selectedIncident, setSelectedIncident] = useState(null);
   const [timeline, setTimeline] = useState([]);
   const [codeContext, setCodeContext] = useState([]);
   const [highlightedEventId, setHighlightedEventId] = useState(null);
-  const [workspace, setWorkspace] = useState(null);
 
-  // Upload state
+  // Upload & OTel state
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [uploadResult, setUploadResult] = useState(null);
   const [uploadError, setUploadError] = useState("");
+  const [otelStatus, setOtelStatus] = useState("");
 
   // Timeline filters
   const [sevFilter, setSevFilter] = useState("");
@@ -90,32 +119,42 @@ export default function App() {
   const [fbMsg, setFbMsg] = useState("");
   const [simulating, setSimulating] = useState(false);
 
-  // Evaluation benchmark
+  // Evaluation & calibration
   const [evalMetrics, setEvalMetrics] = useState(null);
   const [runningEval, setRunningEval] = useState(false);
+  const [calibResult, setCalibResult] = useState(null);
 
-  // Settings: services, tokens, retention
+  // Settings: services, tokens, webhooks, alerts, retention
   const [newSvcName, setNewSvcName] = useState("");
   const [newSvcDeps, setNewSvcDeps] = useState("");
   const [tokens, setTokens] = useState([]);
   const [newTokenName, setNewTokenName] = useState("");
   const [createdTokenSecret, setCreatedTokenSecret] = useState("");
+  const [webhooks, setWebhooks] = useState([]);
+  const [alerts, setAlerts] = useState([]);
+  const [newHookName, setNewHookName] = useState("");
+  const [newHookUrl, setNewHookUrl] = useState("http://mock-slack.local/webhook");
   const [retentionDays, setRetentionDays] = useState(30);
   const [settingsMsg, setSettingsMsg] = useState("");
 
-  async function loadIncidents() {
-    const res = await fetch(`${API_BASE}/incidents?workspace_id=1`);
-    if (res.ok) setIncidents(await res.json());
+  async function loadWorkspaces() {
+    const res = await fetch(`${API_BASE}/workspaces`);
+    if (res.ok) setWorkspaces(await res.json());
   }
 
-  async function loadWorkspace() {
-    const res = await fetch(`${API_BASE}/workspaces/1`);
-    if (res.ok) setWorkspace(await res.json());
-  }
-
-  async function loadTokens() {
-    const res = await fetch(`${API_BASE}/workspaces/1/tokens`);
-    if (res.ok) setTokens(await res.json());
+  async function loadWorkspaceData(wsId) {
+    const [wsRes, incRes, tokRes, hookRes, alertRes] = await Promise.all([
+      fetch(`${API_BASE}/workspaces/${wsId}`),
+      fetch(`${API_BASE}/incidents?workspace_id=${wsId}`),
+      fetch(`${API_BASE}/workspaces/${wsId}/tokens`),
+      fetch(`${API_BASE}/workspaces/${wsId}/webhooks`),
+      fetch(`${API_BASE}/workspaces/${wsId}/alerts`),
+    ]);
+    if (wsRes.ok) setWorkspace(await wsRes.json());
+    if (incRes.ok) setIncidents(await incRes.json());
+    if (tokRes.ok) setTokens(await tokRes.json());
+    if (hookRes.ok) setWebhooks(await hookRes.json());
+    if (alertRes.ok) setAlerts(await alertRes.json());
   }
 
   async function openIncident(incId) {
@@ -133,10 +172,53 @@ export default function App() {
   }
 
   useEffect(() => {
-    loadIncidents();
-    loadWorkspace();
-    loadTokens();
+    loadWorkspaces();
   }, []);
+
+  useEffect(() => {
+    loadWorkspaceData(activeWsId);
+    setSelectedIncident(null);
+  }, [activeWsId]);
+
+  async function handleCreateWorkspace(e) {
+    e.preventDefault();
+    if (!newWsName.trim()) return;
+    const res = await fetch(`${API_BASE}/workspaces`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newWsName.trim(), description: "Application workspace" }),
+    });
+    if (res.ok) {
+      const ws = await res.json();
+      setNewWsName("");
+      await loadWorkspaces();
+      setActiveWsId(ws.id);
+    }
+  }
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    setAuthMsg("");
+    const endpoint = authMode === "register" ? "register" : "login";
+    const body =
+      authMode === "register"
+        ? { name: authName, email: authEmail, password: authPassword }
+        : { email: authEmail, password: authPassword };
+    const res = await fetch(`${API_BASE}/auth/${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setAuthMsg(data.detail || "Authentication failed");
+      return;
+    }
+    setAuthUser(data.user);
+    setAuthEmail("");
+    setAuthPassword("");
+    setAuthName("");
+  }
 
   async function handleUpload(e) {
     e.preventDefault();
@@ -147,12 +229,12 @@ export default function App() {
     try {
       const form = new FormData();
       form.append("file", file);
-      form.append("workspace_id", "1");
+      form.append("workspace_id", String(activeWsId));
       const res = await fetch(`${API_BASE}/uploads`, { method: "POST", body: form });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Upload failed");
       setUploadResult(data);
-      await loadIncidents();
+      await loadWorkspaceData(activeWsId);
     } catch (err) {
       setUploadError(err.message);
     } finally {
@@ -160,19 +242,86 @@ export default function App() {
     }
   }
 
+  async function handleSendSampleOtel() {
+    setOtelStatus("Sending OTLP trace...");
+    const nowNano = String(Date.now() * 1_000_000);
+    const traceId = `otel-${Math.random().toString(16).slice(2, 10)}`;
+    const res = await fetch(`${API_BASE}/otel/traces?workspace_id=${activeWsId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        resourceSpans: [
+          {
+            resource: { attributes: [{ key: "service.name", value: { stringValue: "payment-service" } }] },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId,
+                    name: "POST /charge",
+                    startTimeUnixNano: nowNano,
+                    status: { code: 2, message: "Stripe gateway timeout" },
+                    attributes: [{ key: "exception.type", value: { stringValue: "TimeoutError" } }],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            resource: { attributes: [{ key: "service.name", value: { stringValue: "order-service" } }] },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId,
+                    name: "createOrder",
+                    startTimeUnixNano: String(Number(nowNano) + 1_000_000_000),
+                    status: { code: 2, message: "Order aborted due to payment failure" },
+                    attributes: [{ key: "exception.type", value: { stringValue: "OrderException" } }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setOtelStatus(`Ingested ${data.spans_ingested} OTel span(s); created ${data.incidents_created} incident(s).`);
+      await loadWorkspaceData(activeWsId);
+    } else {
+      setOtelStatus("Failed to ingest OTLP trace.");
+    }
+  }
+
   async function handleSimulateCascade() {
     setSimulating(true);
     try {
-      const res = await fetch(`${API_BASE}/demo/simulate?workspace_id=1`, { method: "POST" });
+      const res = await fetch(`${API_BASE}/demo/simulate?workspace_id=${activeWsId}`, { method: "POST" });
       if (res.ok) {
         const data = await res.json();
-        await loadIncidents();
+        await loadWorkspaceData(activeWsId);
         if (data.incident_ids?.length) {
           await openIncident(data.incident_ids[0]);
         }
       }
     } finally {
       setSimulating(false);
+    }
+  }
+
+  async function handleIncidentStatusChange(newStatus) {
+    if (!selectedIncident) return;
+    const res = await fetch(`${API_BASE}/incidents/${selectedIncident.id}/status`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: newStatus }),
+    });
+    if (res.ok) {
+      const updated = await res.json();
+      setSelectedIncident({ ...selectedIncident, status: updated.status });
+      await loadWorkspaceData(activeWsId);
     }
   }
 
@@ -183,6 +332,15 @@ export default function App() {
       if (res.ok) setEvalMetrics(await res.json());
     } finally {
       setRunningEval(false);
+    }
+  }
+
+  async function handleCalibrateWeights() {
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/calibrate`, { method: "POST" });
+    if (res.ok) {
+      const data = await res.json();
+      setCalibResult(data);
+      await loadWorkspaceData(activeWsId);
     }
   }
 
@@ -197,7 +355,7 @@ export default function App() {
       ...workspace.services.filter((s) => s.service_name !== newSvcName.trim()),
       { service_name: newSvcName.trim(), depends_on: deps },
     ];
-    const res = await fetch(`${API_BASE}/workspaces/1/services`, {
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/services`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updated),
@@ -213,7 +371,7 @@ export default function App() {
   async function handleCreateToken(e) {
     e.preventDefault();
     if (!newTokenName.trim()) return;
-    const res = await fetch(`${API_BASE}/workspaces/1/tokens`, {
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/tokens`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: newTokenName.trim() }),
@@ -222,17 +380,31 @@ export default function App() {
       const data = await res.json();
       setCreatedTokenSecret(data.raw_token || "");
       setNewTokenName("");
-      await loadTokens();
+      await loadWorkspaceData(activeWsId);
     }
   }
 
   async function handleRevokeToken(tokenId) {
-    const res = await fetch(`${API_BASE}/workspaces/1/tokens/${tokenId}`, { method: "DELETE" });
-    if (res.ok) await loadTokens();
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/tokens/${tokenId}`, { method: "DELETE" });
+    if (res.ok) await loadWorkspaceData(activeWsId);
+  }
+
+  async function handleCreateWebhook(e) {
+    e.preventDefault();
+    if (!newHookName.trim() || !newHookUrl.trim()) return;
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/webhooks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newHookName.trim(), target_url: newHookUrl.trim(), min_severity: "ERROR" }),
+    });
+    if (res.ok) {
+      setNewHookName("");
+      await loadWorkspaceData(activeWsId);
+    }
   }
 
   async function handlePurgeLogs() {
-    const res = await fetch(`${API_BASE}/workspaces/1/retention/purge?days=${retentionDays}`, {
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/retention/purge?days=${retentionDays}`, {
       method: "POST",
     });
     if (res.ok) {
@@ -260,6 +432,12 @@ export default function App() {
     }
   }
 
+  const filteredIncidents = incidents.filter((inc) => {
+    if (incStatusFilter && inc.status !== incStatusFilter) return false;
+    if (incSearch && !inc.title.toLowerCase().includes(incSearch.toLowerCase())) return false;
+    return true;
+  });
+
   const filteredTimeline = timeline.filter((ev) => {
     if (sevFilter && ev.severity !== sevFilter) return false;
     if (svcFilter && ev.service_name !== svcFilter) return false;
@@ -277,12 +455,23 @@ export default function App() {
         <div className="brand">
           Trace<span>Wise</span>
         </div>
-        <div className="brand-sub">AI Bug Root-Cause Assistant v2.0</div>
-        <button className="btn" style={{ marginBottom: 10 }} onClick={handleSimulateCascade} disabled={simulating}>
+        <div className="brand-sub">AI Bug Root-Cause Assistant v3.0</div>
+
+        <label style={{ fontSize: 11, color: "var(--muted)" }}>Active Workspace</label>
+        <select value={activeWsId} onChange={(e) => setActiveWsId(Number(e.target.value))}>
+          {workspaces.map((ws) => (
+            <option key={ws.id} value={ws.id}>
+              #{ws.id} {ws.name}
+            </option>
+          ))}
+        </select>
+
+        <button className="btn" style={{ marginTop: 8, marginBottom: 8 }} onClick={handleSimulateCascade} disabled={simulating}>
           {simulating ? "Simulating..." : "Simulate Live Cascade"}
         </button>
+
         <button className={`nav-btn ${tab === "upload" ? "active" : ""}`} onClick={() => setTab("upload")}>
-          Upload Logs
+          Upload &amp; OTel
         </button>
         <button className={`nav-btn ${tab === "incidents" ? "active" : ""}`} onClick={() => setTab("incidents")}>
           Incidents ({incidents.length})
@@ -304,63 +493,89 @@ export default function App() {
         <button className={`nav-btn ${tab === "graph" ? "active" : ""}`} onClick={() => setTab("graph")}>
           Service Graph
         </button>
+        <button className={`nav-btn ${tab === "alerts" ? "active" : ""}`} onClick={() => setTab("alerts")}>
+          Alerts ({alerts.length})
+        </button>
         <button className={`nav-btn ${tab === "eval" ? "active" : ""}`} onClick={() => setTab("eval")}>
-          Evaluation Metrics
+          Evaluation &amp; Tuning
         </button>
         <button className={`nav-btn ${tab === "settings" ? "active" : ""}`} onClick={() => setTab("settings")}>
-          Settings &amp; Tokens
+          Workspaces &amp; Auth
         </button>
       </aside>
 
       <main className="main">
         {tab === "upload" && (
-          <div className="card">
-            <h2>Upload Application Logs (V1)</h2>
-            <p style={{ color: "var(--muted)" }}>
-              Supported formats: <code>.log</code>, <code>.txt</code>, <code>.json</code>, <code>.out</code> (max 5 MB). Secrets &amp; emails are redacted before storage.
-            </p>
-            <form onSubmit={handleUpload} className="row" style={{ marginTop: 16 }}>
-              <input
-                type="file"
-                accept=".log,.txt,.json,.out"
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
-              />
-              <button className="btn" type="submit" disabled={!file || uploading}>
-                {uploading ? "Analyzing..." : "Upload & Analyze"}
-              </button>
-            </form>
-            {uploadError && <p style={{ color: "var(--error)", marginTop: 12 }}>{uploadError}</p>}
-            {uploadResult && (
-              <div className="evidence-box" style={{ marginTop: 16 }}>
-                <strong>Upload #{uploadResult.id} completed</strong>
-                <div className="row" style={{ marginTop: 8 }}>
-                  <span>Total lines: {uploadResult.total_lines}</span>
-                  <span>Parsed: {uploadResult.parsed_count}</span>
-                  <span>Malformed: {uploadResult.malformed_count}</span>
-                  <span>Redacted: {uploadResult.redacted_count}</span>
-                  <span className="badge badge-ok">Incidents created: {uploadResult.incidents_created}</span>
+          <>
+            <div className="card">
+              <h2>Upload Application Logs (V1)</h2>
+              <p style={{ color: "var(--muted)" }}>
+                Supported formats: <code>.log</code>, <code>.txt</code>, <code>.json</code>, <code>.out</code> (max 5 MB). Secrets &amp; emails are redacted before storage.
+              </p>
+              <form onSubmit={handleUpload} className="row" style={{ marginTop: 16 }}>
+                <input
+                  type="file"
+                  accept=".log,.txt,.json,.out"
+                  onChange={(e) => setFile(e.target.files?.[0] || null)}
+                />
+                <button className="btn" type="submit" disabled={!file || uploading}>
+                  {uploading ? "Analyzing..." : "Upload & Analyze"}
+                </button>
+              </form>
+              {uploadError && <p style={{ color: "var(--error)", marginTop: 12 }}>{uploadError}</p>}
+              {uploadResult && (
+                <div className="evidence-box" style={{ marginTop: 16 }}>
+                  <strong>Upload #{uploadResult.id} completed</strong>
+                  <div className="row" style={{ marginTop: 8 }}>
+                    <span>Total lines: {uploadResult.total_lines}</span>
+                    <span>Parsed: {uploadResult.parsed_count}</span>
+                    <span>Malformed: {uploadResult.malformed_count}</span>
+                    <span>Redacted: {uploadResult.redacted_count}</span>
+                    <span className="badge badge-ok">Incidents created: {uploadResult.incidents_created}</span>
+                  </div>
                 </div>
-                {uploadResult.incidents_created > 0 && (
-                  <button className="btn btn-secondary" style={{ marginTop: 10 }} onClick={() => setTab("incidents")}>
-                    View Incidents
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+
+            <div className="card">
+              <h2>OpenTelemetry (OTLP JSON) Trace Ingestion</h2>
+              <p style={{ color: "var(--muted)" }}>
+                Send OpenTelemetry <code>resourceSpans</code> directly to <code>POST /api/v1/otel/traces</code> to correlate distributed error spans.
+              </p>
+              <button className="btn btn-secondary" onClick={handleSendSampleOtel}>
+                Send Sample OTLP Trace
+              </button>
+              {otelStatus && <p style={{ marginTop: 10, color: "var(--ok)" }}>{otelStatus}</p>}
+            </div>
+          </>
         )}
 
         {tab === "incidents" && (
           <div className="card">
             <div className="row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
               <h2 style={{ margin: 0 }}>Incidents</h2>
-              <button className="btn btn-secondary" onClick={loadIncidents}>
-                Refresh
-              </button>
+              <div className="row">
+                <input
+                  type="text"
+                  placeholder="Search title..."
+                  value={incSearch}
+                  onChange={(e) => setIncSearch(e.target.value)}
+                />
+                <select value={incStatusFilter} onChange={(e) => setIncStatusFilter(e.target.value)}>
+                  <option value="">All Statuses</option>
+                  <option value="analysed">analysed</option>
+                  <option value="investigating">investigating</option>
+                  <option value="resolved">resolved</option>
+                  <option value="ignored">ignored</option>
+                </select>
+                <button className="btn btn-secondary" onClick={() => loadWorkspaceData(activeWsId)}>
+                  Refresh
+                </button>
+              </div>
             </div>
-            {incidents.length === 0 ? (
+            {filteredIncidents.length === 0 ? (
               <p style={{ color: "var(--muted)" }}>
-                No incidents yet. Upload a log file or click <strong>Simulate Live Cascade</strong>.
+                No matching incidents. Upload a log file or click <strong>Simulate Live Cascade</strong>.
               </p>
             ) : (
               <table>
@@ -368,6 +583,7 @@ export default function App() {
                   <tr>
                     <th>ID</th>
                     <th>Severity</th>
+                    <th>Status</th>
                     <th>Title</th>
                     <th>Primary Service</th>
                     <th>Events</th>
@@ -375,11 +591,14 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {incidents.map((inc) => (
+                  {filteredIncidents.map((inc) => (
                     <tr key={inc.id} className="clickable" onClick={() => openIncident(inc.id)}>
                       <td>#{inc.id}</td>
                       <td>
                         <SeverityBadge severity={inc.severity} />
+                      </td>
+                      <td>
+                        <StatusBadge status={inc.status} />
                       </td>
                       <td>{inc.title}</td>
                       <td className="mono">{inc.primary_service}</td>
@@ -401,9 +620,24 @@ export default function App() {
                   Incident #{selectedIncident.id}: {selectedIncident.title}
                 </h2>
                 <div className="row">
-                  {selectedIncident.report?.mode && (
-                    <span className="badge badge-info">{selectedIncident.report.mode}</span>
-                  )}
+                  <select
+                    value={selectedIncident.status}
+                    onChange={(e) => handleIncidentStatusChange(e.target.value)}
+                  >
+                    <option value="analysed">analysed</option>
+                    <option value="investigating">investigating</option>
+                    <option value="resolved">resolved</option>
+                    <option value="ignored">ignored</option>
+                  </select>
+                  <a
+                    className="btn btn-secondary"
+                    style={{ textDecoration: "none" }}
+                    href={`${API_BASE}/incidents/${selectedIncident.id}/report.md`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Export Postmortem (.md)
+                  </a>
                   <SeverityBadge severity={selectedIncident.severity} />
                 </div>
               </div>
@@ -628,50 +862,140 @@ export default function App() {
           </div>
         )}
 
-        {tab === "eval" && (
-          <div className="card">
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <div>
-                <h2 style={{ margin: 0 }}>Controlled Evaluation Benchmark (25 Scenarios)</h2>
-                <p style={{ color: "var(--muted)", marginTop: 6 }}>
-                  Measures parsing accuracy, root-cause Top-1/Top-3 accuracy, anomaly precision/recall, and event-ID explainability coverage.
-                </p>
-              </div>
-              <button className="btn" onClick={handleRunEval} disabled={runningEval}>
-                {runningEval ? "Running..." : "Run Benchmark"}
-              </button>
+        {tab === "alerts" && (
+          <>
+            <div className="card">
+              <h2>Webhook Alert Channels</h2>
+              <form onSubmit={handleCreateWebhook} className="row" style={{ marginBottom: 12 }}>
+                <input
+                  type="text"
+                  placeholder="Webhook name (e.g. slack-oncall)"
+                  value={newHookName}
+                  onChange={(e) => setNewHookName(e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="Webhook URL"
+                  style={{ minWidth: 280 }}
+                  value={newHookUrl}
+                  onChange={(e) => setNewHookUrl(e.target.value)}
+                />
+                <button className="btn" type="submit">
+                  Add Webhook
+                </button>
+              </form>
+              {webhooks.map((w) => (
+                <div key={w.id} className="evidence-box">
+                  <strong>{w.name}</strong> &rarr; <span className="mono">{w.target_url}</span> (min:{" "}
+                  {w.min_severity})
+                </div>
+              ))}
             </div>
-            {evalMetrics && (
-              <div className="kpi-grid">
-                <div className="kpi-card">
-                  <div className="kpi-label">Root-Cause Top-1</div>
-                  <div className="kpi-value">{(evalMetrics.root_cause_top1_accuracy * 100).toFixed(1)}%</div>
+
+            <div className="card">
+              <h2>Recent Incident Alert Deliveries</h2>
+              {alerts.length === 0 ? (
+                <p style={{ color: "var(--muted)" }}>
+                  No alerts recorded yet. Add a webhook above and trigger an incident.
+                </p>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Webhook</th>
+                      <th>Incident</th>
+                      <th>Status</th>
+                      <th>Message</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {alerts.map((a) => (
+                      <tr key={a.id}>
+                        <td>#{a.id}</td>
+                        <td>{a.webhook_name}</td>
+                        <td>#{a.incident_id}</td>
+                        <td>
+                          <span className="badge badge-info">{a.status}</span>
+                        </td>
+                        <td className="mono">{a.payload_json?.text}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </>
+        )}
+
+        {tab === "eval" && (
+          <>
+            <div className="card">
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <div>
+                  <h2 style={{ margin: 0 }}>Controlled Evaluation Benchmark (30 Scenarios)</h2>
+                  <p style={{ color: "var(--muted)", marginTop: 6 }}>
+                    Includes 25 core scenarios + 5 unseen edge-case scenarios (clock skew, JSON traces, redacted secrets, mixed noise).
+                  </p>
                 </div>
-                <div className="kpi-card">
-                  <div className="kpi-label">Root-Cause Top-3</div>
-                  <div className="kpi-value">{(evalMetrics.root_cause_top3_accuracy * 100).toFixed(1)}%</div>
-                </div>
-                <div className="kpi-card">
-                  <div className="kpi-label">Parsing Accuracy</div>
-                  <div className="kpi-value">{(evalMetrics.parsing_accuracy * 100).toFixed(1)}%</div>
-                </div>
-                <div className="kpi-card">
-                  <div className="kpi-label">Explainability Coverage</div>
-                  <div className="kpi-value">{(evalMetrics.explainability_coverage * 100).toFixed(1)}%</div>
-                </div>
-                <div className="kpi-card">
-                  <div className="kpi-label">Anomaly Precision / Recall</div>
-                  <div className="kpi-value">
-                    {(evalMetrics.anomaly_precision * 100).toFixed(0)}% / {(evalMetrics.anomaly_recall * 100).toFixed(0)}%
+                <button className="btn" onClick={handleRunEval} disabled={runningEval}>
+                  {runningEval ? "Running..." : "Run Benchmark"}
+                </button>
+              </div>
+              {evalMetrics && (
+                <div className="kpi-grid">
+                  <div className="kpi-card">
+                    <div className="kpi-label">Root-Cause Top-1</div>
+                    <div className="kpi-value">{(evalMetrics.root_cause_top1_accuracy * 100).toFixed(1)}%</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Unseen Top-1</div>
+                    <div className="kpi-value">{(evalMetrics.unseen_top1_accuracy * 100).toFixed(1)}%</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Root-Cause Top-3</div>
+                    <div className="kpi-value">{(evalMetrics.root_cause_top3_accuracy * 100).toFixed(1)}%</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Parsing Accuracy</div>
+                    <div className="kpi-value">{(evalMetrics.parsing_accuracy * 100).toFixed(1)}%</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Explainability Coverage</div>
+                    <div className="kpi-value">{(evalMetrics.explainability_coverage * 100).toFixed(1)}%</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Processing Time</div>
+                    <div className="kpi-value">{evalMetrics.processing_time_ms} ms</div>
                   </div>
                 </div>
-                <div className="kpi-card">
-                  <div className="kpi-label">Processing Time</div>
-                  <div className="kpi-value">{evalMetrics.processing_time_ms} ms</div>
+              )}
+            </div>
+
+            <div className="card">
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <div>
+                  <h3 style={{ margin: 0 }}>Feedback-Driven Scoring Calibration</h3>
+                  <p style={{ color: "var(--muted)", fontSize: 13 }}>
+                    Tunes candidate scoring weights based on developer root-cause confirmations.
+                  </p>
                 </div>
+                <button className="btn btn-secondary" onClick={handleCalibrateWeights}>
+                  Calibrate Weights
+                </button>
               </div>
-            )}
-          </div>
+              <div className="kpi-grid">
+                {Object.entries(calibResult?.weights || workspace?.scoring_weights || {}).map(([k, v]) => (
+                  <div key={k} className="kpi-card">
+                    <div className="kpi-label">{k}</div>
+                    <div className="kpi-value" style={{ fontSize: 18 }}>
+                      {Number(v).toFixed(3)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </>
         )}
 
         {tab === "settings" && (
@@ -681,6 +1005,67 @@ export default function App() {
                 {settingsMsg}
               </div>
             )}
+
+            <div className="card">
+              <h2>Developer Account</h2>
+              {authUser ? (
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <span>
+                    Signed in as <strong>{authUser.name}</strong> ({authUser.email})
+                  </span>
+                  <button className="btn btn-secondary" onClick={() => setAuthUser(null)}>
+                    Sign Out
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleAuthSubmit} className="row">
+                  <select value={authMode} onChange={(e) => setAuthMode(e.target.value)}>
+                    <option value="login">Sign In</option>
+                    <option value="register">Register</option>
+                  </select>
+                  {authMode === "register" && (
+                    <input
+                      type="text"
+                      placeholder="Full name"
+                      value={authName}
+                      onChange={(e) => setAuthName(e.target.value)}
+                    />
+                  )}
+                  <input
+                    type="text"
+                    placeholder="Email"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                  />
+                  <input
+                    type="password"
+                    placeholder="Password"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                  />
+                  <button className="btn" type="submit">
+                    {authMode === "register" ? "Create Account" : "Sign In"}
+                  </button>
+                  {authMsg && <span style={{ color: "var(--error)" }}>{authMsg}</span>}
+                </form>
+              )}
+            </div>
+
+            <div className="card">
+              <h2>Create Application Workspace</h2>
+              <form onSubmit={handleCreateWorkspace} className="row">
+                <input
+                  type="text"
+                  placeholder="Workspace name (e.g. Payment Microservices)"
+                  value={newWsName}
+                  onChange={(e) => setNewWsName(e.target.value)}
+                />
+                <button className="btn" type="submit">
+                  Create Workspace
+                </button>
+              </form>
+            </div>
+
             <div className="card">
               <h2>Service Dependency Configuration</h2>
               <form onSubmit={handleAddService} className="row" style={{ marginBottom: 14 }}>

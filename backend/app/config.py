@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     retention_days: int = 30
     rate_limit_per_minute: int = 120
     enforce_api_tokens: bool = False
+    auth_secret: str = "tracewise-local-dev-secret-change-in-prod"
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
     openai_api_key: str | None = None
     openai_base_url: str = "https://api.openai.com/v1"

@@ -123,7 +123,83 @@ class WorkspaceOut(BaseModel):
     id: int
     name: str
     description: str
+    scoring_weights: dict[str, float] = Field(default_factory=dict)
     services: list[ServiceDependencyIn] = Field(default_factory=list)
+
+
+class WorkspaceCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+
+
+class WorkspaceSummaryOut(BaseModel):
+    id: int
+    name: str
+    description: str
+
+    model_config = {"from_attributes": True}
+
+
+class UserRegisterIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=6, max_length=128)
+
+
+class UserLoginIn(BaseModel):
+    email: str
+    password: str
+
+
+class UserOut(BaseModel):
+    id: int
+    name: str
+    email: str
+
+    model_config = {"from_attributes": True}
+
+
+class AuthResponseOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class IncidentStatusIn(BaseModel):
+    status: str = Field(pattern="^(analysed|investigating|resolved|ignored)$")
+
+
+class WebhookConfigIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    target_url: str = Field(min_length=1, max_length=500)
+    min_severity: str = Field(default="ERROR", pattern="^(WARN|ERROR|CRITICAL)$")
+
+
+class WebhookConfigOut(BaseModel):
+    id: int
+    name: str
+    target_url: str
+    min_severity: str
+    is_active: bool
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AlertDeliveryOut(BaseModel):
+    id: int
+    incident_id: int
+    webhook_name: str
+    status: str
+    payload_json: dict
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class CalibrationOut(BaseModel):
+    feedback_samples: int
+    weights: dict[str, float]
 
 
 class CodeLineOut(BaseModel):
