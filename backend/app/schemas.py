@@ -237,3 +237,32 @@ class RetentionPurgeOut(BaseModel):
     deleted_events: int
     deleted_uploads: int
     retention_days: int
+
+
+class FixSuggestionOut(BaseModel):
+    title: str
+    root_service: str
+    exception_type: str
+    file_ref: str | None
+    likely_cause: str
+    suggested_patch: str
+    verification_steps: list[str]
+    blast_radius_services: list[str]
+    downstream_error_count: int
+
+
+class ServiceStatOut(BaseModel):
+    service: str
+    incidents: int
+    error_events: int
+
+
+class WorkspaceAnalyticsOut(BaseModel):
+    total_incidents: int
+    total_events: int
+    resolved_incidents: int
+    anomaly_incidents: int
+    avg_top_score: float
+    by_severity: dict[str, int]
+    by_status: dict[str, int]
+    top_failing_services: list[ServiceStatOut]

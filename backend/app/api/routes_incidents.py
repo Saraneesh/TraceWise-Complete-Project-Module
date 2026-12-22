@@ -7,6 +7,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from ..analysis.code_context import resolve_code_context
+from ..analysis.fix_advisor import build_fix_suggestion
 from ..database import get_db
 from ..models import (
     AnalysisReport,
@@ -22,6 +23,7 @@ from ..schemas import (
     CodeLineOut,
     FeedbackIn,
     FeedbackOut,
+    FixSuggestionOut,
     IncidentDetailOut,
     IncidentStatusIn,
     IncidentSummaryOut,
@@ -295,3 +297,40 @@ def get_incident_code_context(
             )
         )
     return items
+
+
+@router.get("/{incident_id}/fix-suggestions", response_model=FixSuggestionOut)
+def get_incident_fix_suggestions(
+    incident_id: int,
+    db: Session = Depends(get_db),
+) -> FixSuggestionOut:
+    """Return targeted code/config patch suggestions and cascade blast radius."""
+    inc = db.query(Incident).filter(Incident.id == incident_id).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    top_cand = (
+        db.query(RootCauseCandidate)
+        .filter(RootCauseCandidate.incident_id == incident_id)
+        .order_by(RootCauseCandidate.rank.asc())
+        .first()
+    )
+    events = (
+        db.query(LogEvent)
+        .join(IncidentEvent, IncidentEvent.event_id == LogEvent.id)
+        .filter(IncidentEvent.incident_id == incident_id)
+        .order_by(LogEvent.timestamp.asc(), LogEvent.line_number.asc())
+        .all()
+    )
+    sug = build_fix_suggestion(top_cand, events)
+    return FixSuggestionOut(
+        title=sug.title,
+        root_service=sug.root_service,
+        exception_type=sug.exception_type,
+        file_ref=sug.file_ref,
+        likely_cause=sug.likely_cause,
+        suggested_patch=sug.suggested_patch,
+        verification_steps=sug.verification_steps,
+        blast_radius_services=sug.blast_radius_services,
+        downstream_error_count=sug.downstream_error_count,
+    )

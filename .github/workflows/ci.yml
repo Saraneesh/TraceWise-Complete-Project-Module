@@ -1,0 +1,50 @@
+name: TraceWise CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-and-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+      - name: Run unit and API tests
+        run: pytest tests/ -v
+      - name: Run 30-scenario evaluation benchmark
+        run: python -m eval.run_eval
+      - name: Smoke test CLI analyze
+        run: python -m backend.app.cli analyze samples/sample_chain.log --json
+
+  java-demos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Compile Java demos and V3 SDK
+        run: |
+          mkdir -p demo_java/build
+          javac -d demo_java/build demo_java/OrderServiceDemo.java sdks/java/TraceWiseClient.java demo_java/OrderServiceSdkDemo.java
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install & build React dashboard
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build

@@ -102,7 +102,11 @@ export default function App() {
   const [selectedIncident, setSelectedIncident] = useState(null);
   const [timeline, setTimeline] = useState([]);
   const [codeContext, setCodeContext] = useState([]);
+  const [fixSuggestion, setFixSuggestion] = useState(null);
   const [highlightedEventId, setHighlightedEventId] = useState(null);
+  const [analytics, setAnalytics] = useState(null);
+  const [streamConnected, setStreamConnected] = useState(false);
+  const [liveBanner, setLiveBanner] = useState("");
 
   // Upload & OTel state
   const [file, setFile] = useState(null);
@@ -143,29 +147,33 @@ export default function App() {
   }
 
   async function loadWorkspaceData(wsId) {
-    const [wsRes, incRes, tokRes, hookRes, alertRes] = await Promise.all([
+    const [wsRes, incRes, tokRes, hookRes, alertRes, anaRes] = await Promise.all([
       fetch(`${API_BASE}/workspaces/${wsId}`),
       fetch(`${API_BASE}/incidents?workspace_id=${wsId}`),
       fetch(`${API_BASE}/workspaces/${wsId}/tokens`),
       fetch(`${API_BASE}/workspaces/${wsId}/webhooks`),
       fetch(`${API_BASE}/workspaces/${wsId}/alerts`),
+      fetch(`${API_BASE}/workspaces/${wsId}/analytics`),
     ]);
     if (wsRes.ok) setWorkspace(await wsRes.json());
     if (incRes.ok) setIncidents(await incRes.json());
     if (tokRes.ok) setTokens(await tokRes.json());
     if (hookRes.ok) setWebhooks(await hookRes.json());
     if (alertRes.ok) setAlerts(await alertRes.json());
+    if (anaRes.ok) setAnalytics(await anaRes.json());
   }
 
   async function openIncident(incId) {
-    const [detRes, tlRes, ctxRes] = await Promise.all([
+    const [detRes, tlRes, ctxRes, fixRes] = await Promise.all([
       fetch(`${API_BASE}/incidents/${incId}`),
       fetch(`${API_BASE}/incidents/${incId}/timeline`),
       fetch(`${API_BASE}/incidents/${incId}/code-context`),
+      fetch(`${API_BASE}/incidents/${incId}/fix-suggestions`),
     ]);
     if (detRes.ok) setSelectedIncident(await detRes.json());
     if (tlRes.ok) setTimeline(await tlRes.json());
     if (ctxRes.ok) setCodeContext(await ctxRes.json());
+    if (fixRes.ok) setFixSuggestion(await fixRes.json());
     setHighlightedEventId(null);
     setFbMsg("");
     setTab("details");
@@ -178,6 +186,23 @@ export default function App() {
   useEffect(() => {
     loadWorkspaceData(activeWsId);
     setSelectedIncident(null);
+
+    const es = new EventSource(`${API_BASE}/workspaces/${activeWsId}/stream`);
+    es.addEventListener("connected", () => setStreamConnected(true));
+    es.addEventListener("incident_created", (evt) => {
+      try {
+        const data = JSON.parse(evt.data);
+        setLiveBanner(`Live Incident #${data.id}: ${data.title}`);
+        loadWorkspaceData(activeWsId);
+      } catch {
+        // ignore parse errors
+      }
+    });
+    es.onerror = () => setStreamConnected(false);
+    return () => {
+      es.close();
+      setStreamConnected(false);
+    };
   }, [activeWsId]);
 
   async function handleCreateWorkspace(e) {
@@ -455,7 +480,12 @@ export default function App() {
         <div className="brand">
           Trace<span>Wise</span>
         </div>
-        <div className="brand-sub">AI Bug Root-Cause Assistant v3.0</div>
+        <div className="brand-sub">
+          v4.0 &middot;{" "}
+          <span style={{ color: streamConnected ? "var(--ok)" : "var(--muted)" }}>
+            {streamConnected ? "Live SSE Connected" : "Offline"}
+          </span>
+        </div>
 
         <label style={{ fontSize: 11, color: "var(--muted)" }}>Active Workspace</label>
         <select value={activeWsId} onChange={(e) => setActiveWsId(Number(e.target.value))}>
@@ -470,6 +500,9 @@ export default function App() {
           {simulating ? "Simulating..." : "Simulate Live Cascade"}
         </button>
 
+        <button className={`nav-btn ${tab === "analytics" ? "active" : ""}`} onClick={() => setTab("analytics")}>
+          Overview &amp; Analytics
+        </button>
         <button className={`nav-btn ${tab === "upload" ? "active" : ""}`} onClick={() => setTab("upload")}>
           Upload &amp; OTel
         </button>
@@ -505,6 +538,78 @@ export default function App() {
       </aside>
 
       <main className="main">
+        {liveBanner && (
+          <div className="card" style={{ borderColor: "var(--accent)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span>{liveBanner}</span>
+            <button className="btn btn-secondary" onClick={() => setLiveBanner("")}>
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {tab === "analytics" && (
+          <>
+            <div className="card">
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <h2 style={{ margin: 0 }}>Workspace Observability Analytics</h2>
+                <button className="btn btn-secondary" onClick={() => loadWorkspaceData(activeWsId)}>
+                  Refresh
+                </button>
+              </div>
+              {analytics && (
+                <div className="kpi-grid">
+                  <div className="kpi-card">
+                    <div className="kpi-label">Total Incidents</div>
+                    <div className="kpi-value">{analytics.total_incidents}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Total Log Events</div>
+                    <div className="kpi-value">{analytics.total_events}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Resolved Incidents</div>
+                    <div className="kpi-value">{analytics.resolved_incidents}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Anomaly Spikes</div>
+                    <div className="kpi-value">{analytics.anomaly_incidents}</div>
+                  </div>
+                  <div className="kpi-card">
+                    <div className="kpi-label">Avg Top-1 Confidence</div>
+                    <div className="kpi-value">{analytics.avg_top_score.toFixed(2)}</div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="card">
+              <h3>Top Failing Services</h3>
+              {!analytics?.top_failing_services?.length ? (
+                <p style={{ color: "var(--muted)" }}>No service errors recorded yet.</p>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Service</th>
+                      <th>Incidents Initiated</th>
+                      <th>Error Events</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {analytics.top_failing_services.map((s) => (
+                      <tr key={s.service}>
+                        <td className="mono">{s.service}</td>
+                        <td>{s.incidents}</td>
+                        <td>{s.error_events}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </>
+        )}
+
         {tab === "upload" && (
           <>
             <div className="card">
@@ -726,6 +831,35 @@ export default function App() {
                     )}
                   </div>
                 ))}
+              </div>
+            )}
+
+            {fixSuggestion && (
+              <div className="card">
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <h3 style={{ margin: 0 }}>Likely Fix &amp; Cascade Impact</h3>
+                  <span className="badge badge-warn">
+                    Blast radius: {fixSuggestion.blast_radius_services.length} downstream service(s)
+                  </span>
+                </div>
+                <p style={{ marginTop: 10 }}>
+                  <strong>{fixSuggestion.title}:</strong> {fixSuggestion.likely_cause}
+                </p>
+                {fixSuggestion.blast_radius_services.length > 0 && (
+                  <p style={{ fontSize: 13, color: "var(--muted)" }}>
+                    Downstream impacted services:{" "}
+                    <span className="mono">{fixSuggestion.blast_radius_services.join(", ")}</span> (
+                    {fixSuggestion.downstream_error_count} cascading error(s))
+                  </p>
+                )}
+                <div className="code-block" style={{ padding: 12, fontFamily: "monospace", fontSize: 12.5, whiteSpace: "pre-wrap" }}>
+                  {fixSuggestion.suggested_patch}
+                </div>
+                <ul style={{ marginTop: 10, fontSize: 13 }}>
+                  {fixSuggestion.verification_steps.map((step, i) => (
+                    <li key={i}>{step}</li>
+                  ))}
+                </ul>
               </div>
             )}
 

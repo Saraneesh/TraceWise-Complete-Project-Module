@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections import Counter
 from sqlalchemy.orm import Session
 
+from ..database import get_db
+from ..events_bus import incident_bus
 from ..models import (
     AnalysisReport,
     Incident,
@@ -122,4 +124,16 @@ def run_analysis_pipeline(
     db.commit()
     for inc in created_incidents:
         db.refresh(inc)
+        incident_bus.publish(
+            workspace_id,
+            "incident_created",
+            {
+                "id": inc.id,
+                "title": inc.title,
+                "severity": inc.severity,
+                "primary_service": inc.primary_service,
+                "event_count": inc.event_count,
+                "has_anomaly": inc.has_anomaly,
+            },
+        )
     return created_incidents

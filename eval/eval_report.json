@@ -9,5 +9,5 @@
   "anomaly_precision": 1.0,
   "anomaly_recall": 1.0,
   "explainability_coverage": 1.0,
-  "processing_time_ms": 35.46
+  "processing_time_ms": 19.79
 }

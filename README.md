@@ -18,6 +18,13 @@ Instead of merely detecting that an exception occurred, TraceWise correlates log
 - **Stage C — Transparent Candidate Scoring:** Combines Trace Linkage (`0.30`), Temporal Order (`0.20`), Dependency Direction (`0.20`), Anomaly Strength (`0.15`), and Recurrence (`0.15`) into a ranked confidence indicator with clickable supporting evidence.
 - **Stage D — Grounded Explanation:** Generates summaries and recommended checks citing validated `event_id`s, while surfacing uncertainty and limitations (such as missing `trace_id`s or out-of-order timestamps).
 
+## What's New in v4.0
+- **Real-Time SSE Live Incident Stream (`GET /api/v1/workspaces/{id}/stream`)**: Automatically pushes newly detected incidents to the React UI with live toast alerts.
+- **Automated Fix Suggestions & Blast-Radius Analysis (`GET /api/v1/incidents/{id}/fix-suggestions`)**: Generates concrete code/config patches, downstream cascade blast radius, and verification checklists.
+- **Workspace Observability Analytics (`GET /api/v1/workspaces/{id}/analytics`)**: Tracks total incidents, resolved rate, anomaly spikes, average confidence score, and top failing services.
+- **Enhanced CLI (`analyze` & `eval`)**: Run full Stage A–D root-cause investigation directly in the terminal (`python -m backend.app.cli analyze samples/sample_chain.log`).
+- **Java V3 SDK Demo & GitHub Actions CI**: Includes `demo_java/OrderServiceSdkDemo.java` and `.github/workflows/ci.yml`.
+
 ## What's New in v3.0
 - **Authentication & Multi-Workspace Support**: PBKDF2-SHA256 developer accounts (`/api/v1/auth/register`, `/login`, `/me`) and workspace creation/switching (`/api/v1/workspaces`).
 - **OpenTelemetry (OTLP JSON & W3C `traceparent`) Ingestion**: `POST /api/v1/otel/traces` parses `resourceSpans` and correlates distributed error spans automatically.

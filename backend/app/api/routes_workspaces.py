@@ -4,15 +4,19 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..analysis.calibration import calibrate_workspace_weights
 from ..analysis.scoring import DEFAULT_WEIGHTS
 from ..database import get_db
+from ..events_bus import incident_bus
 from ..models import (
     AlertDelivery,
     ApiToken,
+    Incident,
     LogEvent,
+    RootCauseCandidate,
     Service,
     Upload,
     User,
@@ -26,8 +30,10 @@ from ..schemas import (
     CalibrationOut,
     RetentionPurgeOut,
     ServiceDependencyIn,
+    ServiceStatOut,
     WebhookConfigIn,
     WebhookConfigOut,
+    WorkspaceAnalyticsOut,
     WorkspaceCreateIn,
     WorkspaceOut,
     WorkspaceSummaryOut,
@@ -206,6 +212,66 @@ def calibrate_weights(workspace_id: int, db: Session = Depends(get_db)) -> Calib
     _ensure_default_workspace(db, workspace_id)
     count, weights = calibrate_workspace_weights(db, workspace_id)
     return CalibrationOut(feedback_samples=count, weights=weights)
+
+
+@router.get("/{workspace_id}/stream")
+async def stream_workspace_events(workspace_id: int) -> StreamingResponse:
+    """Real-time Server-Sent Events stream for new incidents in a workspace."""
+    return StreamingResponse(
+        incident_bus.subscribe(workspace_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/{workspace_id}/analytics", response_model=WorkspaceAnalyticsOut)
+def get_workspace_analytics(workspace_id: int, db: Session = Depends(get_db)) -> WorkspaceAnalyticsOut:
+    """Return observability summary KPIs and top failing services for a workspace."""
+    _ensure_default_workspace(db, workspace_id)
+    incidents = db.query(Incident).filter(Incident.workspace_id == workspace_id).all()
+    events = db.query(LogEvent).filter(LogEvent.workspace_id == workspace_id).all()
+    top_scores = [
+        r[0]
+        for r in db.query(RootCauseCandidate.score)
+        .join(Incident, RootCauseCandidate.incident_id == Incident.id)
+        .filter(Incident.workspace_id == workspace_id, RootCauseCandidate.rank == 1)
+        .all()
+    ]
+
+    by_sev: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    svc_incidents: dict[str, int] = {}
+    for inc in incidents:
+        by_sev[inc.severity] = by_sev.get(inc.severity, 0) + 1
+        by_status[inc.status] = by_status.get(inc.status, 0) + 1
+        svc_incidents[inc.primary_service] = svc_incidents.get(inc.primary_service, 0) + 1
+
+    svc_errors: dict[str, int] = {}
+    for ev in events:
+        if ev.severity in ("ERROR", "CRITICAL"):
+            svc_errors[ev.service_name] = svc_errors.get(ev.service_name, 0) + 1
+
+    all_svcs = sorted(set(svc_incidents) | set(svc_errors))
+    top_svcs = [
+        ServiceStatOut(
+            service=s,
+            incidents=svc_incidents.get(s, 0),
+            error_events=svc_errors.get(s, 0),
+        )
+        for s in all_svcs
+    ]
+    top_svcs.sort(key=lambda item: (-item.incidents, -item.error_events))
+
+    return WorkspaceAnalyticsOut(
+        total_incidents=len(incidents),
+        total_events=len(events),
+        resolved_incidents=sum(1 for i in incidents if i.status == "resolved"),
+        anomaly_incidents=sum(1 for i in incidents if i.has_anomaly),
+        avg_top_score=round(sum(top_scores) / len(top_scores), 3) if top_scores else 0.0,
+        by_severity=by_sev,
+        by_status=by_status,
+        top_failing_services=top_svcs[:8],
+    )
 
 
 @router.post("/{workspace_id}/retention/purge", response_model=RetentionPurgeOut)
