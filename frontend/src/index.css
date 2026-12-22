@@ -54,7 +54,7 @@ body {
   font-size: 20px;
   font-weight: 700;
   margin-bottom: 4px;
-  color: #fff;
+  color: var(--text);
 }
 
 .brand span {
@@ -81,7 +81,7 @@ body {
 .nav-btn.active,
 .nav-btn:hover:not(:disabled) {
   background: var(--panel-2);
-  color: #fff;
+  color: var(--text);
   border-color: var(--border);
 }
 
@@ -133,7 +133,7 @@ body {
   font-size: 24px;
   font-weight: 700;
   margin-top: 4px;
-  color: #fff;
+  color: var(--text);
 }
 
 input[type="text"],
@@ -166,6 +166,7 @@ select {
 
 .btn-secondary {
   background: var(--panel-2);
+  color: var(--text);
   border: 1px solid var(--border);
 }
 
