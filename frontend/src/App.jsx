@@ -691,6 +691,22 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand-row">
           <div className="brand">
+            <span
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: 7,
+                background: "linear-gradient(135deg, var(--accent), var(--ok))",
+                color: "#fff",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: 13,
+                fontWeight: 800,
+              }}
+            >
+              T
+            </span>
             Trace<span>Wise</span>
           </div>
           <button
@@ -801,6 +817,52 @@ export default function App() {
         <main className="main">
           {tab === "analytics" && (
             <>
+              <div className="hero-banner">
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: "var(--accent)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                      AI Software Bug Root-Cause Assistant
+                    </div>
+                    <h2 style={{ margin: "4px 0 6px" }}>
+                      From Raw Terminal Logs to Ranked Root Cause &amp; Fix
+                    </h2>
+                    <p style={{ margin: 0, color: "var(--muted)", fontSize: 13.5, maxWidth: 680 }}>
+                      TraceWise correlates multi-service errors across logs, OpenTelemetry traces, dependency graphs, and source files to pinpoint what failed first and how to fix it.
+                    </p>
+                  </div>
+                  <div className="row">
+                    <button className="btn" onClick={handleSimulateCascade} disabled={simulating}>
+                      <Icon name="play" /> {simulating ? "Simulating..." : "Simulate Cascade"}
+                    </button>
+                    <button className="btn btn-secondary" onClick={handleRunJavaDemo} disabled={runningJavaDemo}>
+                      <Icon name="play" /> {runningJavaDemo ? "Running JVM..." : "Run Java Demo"}
+                    </button>
+                  </div>
+                </div>
+                <div className="pipeline-grid">
+                  <div className="pipeline-step">
+                    <div className="pipeline-num">Stage 1 &middot; Ingest</div>
+                    <div style={{ fontWeight: 600, fontSize: 13, marginTop: 2 }}>Parse &amp; Redact</div>
+                    <div style={{ fontSize: 12, color: "var(--muted)" }}>Plain, JSON, Java stack traces &amp; secret scrubbing</div>
+                  </div>
+                  <div className="pipeline-step">
+                    <div className="pipeline-num">Stage 2 &middot; Correlate</div>
+                    <div style={{ fontWeight: 600, fontSize: 13, marginTop: 2 }}>Trace &amp; Graph Link</div>
+                    <div style={{ fontSize: 12, color: "var(--muted)" }}>Connects trace_id &amp; upstream service dependencies</div>
+                  </div>
+                  <div className="pipeline-step">
+                    <div className="pipeline-num">Stage 3 &middot; Score</div>
+                    <div style={{ fontWeight: 600, fontSize: 13, marginTop: 2 }}>Rank &amp; Detect Spikes</div>
+                    <div style={{ fontSize: 12, color: "var(--muted)" }}>White-box scoring + IsolationForest anomaly checks</div>
+                  </div>
+                  <div className="pipeline-step">
+                    <div className="pipeline-num">Stage 4 &middot; Fix</div>
+                    <div style={{ fontWeight: 600, fontSize: 13, marginTop: 2 }}>Code &amp; Patch Advice</div>
+                    <div style={{ fontSize: 12, color: "var(--muted)" }}>Cites exact Event #ID, line number &amp; Git commit</div>
+                  </div>
+                </div>
+              </div>
+
               {incidents.length === 0 && (
                 <div className="card">
                   <h2 style={{ marginTop: 0 }}>Get Started with TraceWise</h2>
@@ -850,7 +912,7 @@ export default function App() {
                 </div>
                 {analytics && (
                   <div className="kpi-grid">
-                    <div className="kpi-card">
+                    <div className="kpi-card kpi-error">
                       <div className="kpi-label">Total Incidents</div>
                       <div className="kpi-value">{analytics.total_incidents}</div>
                     </div>
@@ -858,11 +920,11 @@ export default function App() {
                       <div className="kpi-label">Total Log Events</div>
                       <div className="kpi-value">{analytics.total_events}</div>
                     </div>
-                    <div className="kpi-card">
+                    <div className="kpi-card kpi-ok">
                       <div className="kpi-label">Resolved</div>
                       <div className="kpi-value">{analytics.resolved_incidents}</div>
                     </div>
-                    <div className="kpi-card">
+                    <div className="kpi-card kpi-warn">
                       <div className="kpi-label">Anomaly Spikes</div>
                       <div className="kpi-value">{analytics.anomaly_incidents}</div>
                     </div>
@@ -1564,8 +1626,11 @@ export default function App() {
               <p style={{ color: "var(--muted)", fontSize: 13 }}>
                 Click any node to inspect its upstream dependencies and incident history.
               </p>
-              <svg width="100%" height="280" viewBox="0 0 820 260" style={{ background: "var(--code-bg)", borderRadius: 10 }}>
+              <svg width="100%" height="280" viewBox="0 0 820 260" style={{ background: "var(--code-bg)", borderRadius: 12, border: "1px solid var(--border)" }}>
                 <defs>
+                  <pattern id="dot-grid" width="20" height="20" patternUnits="userSpaceOnUse">
+                    <circle cx="2" cy="2" r="1" fill="rgba(148, 163, 184, 0.2)" />
+                  </pattern>
                   <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
                     <path d="M0,0 L0,6 L9,3 z" fill="#4f8cff" />
                   </marker>
@@ -1573,6 +1638,7 @@ export default function App() {
                     <path d="M0,0 L0,6 L9,3 z" fill="#ff5d6c" />
                   </marker>
                 </defs>
+                <rect width="820" height="260" fill="url(#dot-grid)" />
                 {graph.edges.map((edge, idx) => {
                   const src = graph.positions[edge.from];
                   const dst = graph.positions[edge.to];
