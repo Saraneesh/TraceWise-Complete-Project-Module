@@ -1085,14 +1085,14 @@ export default function App() {
                           </button>
                         </div>
                         <p style={{ margin: "0 0 10px", fontSize: 13.5, color: "var(--muted)" }}>
-                          {fixSuggestion.likely_cause}
+                          {renderInlineTokens(fixSuggestion.likely_cause)}
                         </p>
                         <div className="code-block" style={{ padding: 12, fontFamily: "monospace", fontSize: 12, whiteSpace: "pre-wrap" }}>
                           {fixSuggestion.suggested_patch}
                         </div>
                         <ul style={{ margin: "12px 0 0", paddingLeft: 18, fontSize: 13, color: "var(--muted)" }}>
                           {fixSuggestion.verification_steps.map((s, i) => (
-                            <li key={i} style={{ marginBottom: 4 }}>{s}</li>
+                            <li key={i} style={{ marginBottom: 4 }}>{renderInlineTokens(s)}</li>
                           ))}
                         </ul>
                       </div>
