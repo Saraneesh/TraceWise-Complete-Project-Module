@@ -31,6 +31,7 @@ from ..schemas import (
     RetentionPurgeOut,
     ServiceDependencyIn,
     ServiceStatOut,
+    TimelineBucketOut,
     WebhookConfigIn,
     WebhookConfigOut,
     WorkspaceAnalyticsOut,
@@ -247,9 +248,16 @@ def get_workspace_analytics(workspace_id: int, db: Session = Depends(get_db)) ->
         svc_incidents[inc.primary_service] = svc_incidents.get(inc.primary_service, 0) + 1
 
     svc_errors: dict[str, int] = {}
+    minute_buckets: dict[str, list[int]] = {}
     for ev in events:
         if ev.severity in ("ERROR", "CRITICAL"):
             svc_errors[ev.service_name] = svc_errors.get(ev.service_name, 0) + 1
+        if ev.timestamp:
+            bkey = ev.timestamp.strftime("%H:%M")
+            counts = minute_buckets.setdefault(bkey, [0, 0])
+            counts[0] += 1
+            if ev.severity in ("ERROR", "CRITICAL"):
+                counts[1] += 1
 
     all_svcs = sorted(set(svc_incidents) | set(svc_errors))
     top_svcs = [
@@ -262,6 +270,11 @@ def get_workspace_analytics(workspace_id: int, db: Session = Depends(get_db)) ->
     ]
     top_svcs.sort(key=lambda item: (-item.incidents, -item.error_events))
 
+    timeline_buckets = [
+        TimelineBucketOut(bucket=k, total=v[0], errors=v[1])
+        for k, v in sorted(minute_buckets.items())
+    ][-12:]
+
     return WorkspaceAnalyticsOut(
         total_incidents=len(incidents),
         total_events=len(events),
@@ -271,6 +284,7 @@ def get_workspace_analytics(workspace_id: int, db: Session = Depends(get_db)) ->
         by_severity=by_sev,
         by_status=by_status,
         top_failing_services=top_svcs[:8],
+        error_timeline=timeline_buckets,
     )
 
 

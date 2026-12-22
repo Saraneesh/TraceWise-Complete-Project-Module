@@ -18,6 +18,11 @@ Instead of merely detecting that an exception occurred, TraceWise correlates log
 - **Stage C — Transparent Candidate Scoring:** Combines Trace Linkage (`0.30`), Temporal Order (`0.20`), Dependency Direction (`0.20`), Anomaly Strength (`0.15`), and Recurrence (`0.15`) into a ranked confidence indicator with clickable supporting evidence.
 - **Stage D — Grounded Explanation:** Generates summaries and recommended checks citing validated `event_id`s, while surfacing uncertainty and limitations (such as missing `trace_id`s or out-of-order timestamps).
 
+## What's New in v4.1
+- **Raw Log & Stack Trace Sandbox (`POST /api/v1/uploads/raw`)**: Paste logs or stack traces directly in the browser UI for instant root-cause analysis.
+- **Clickable Cited Evidence & Cascade Chain Strip**: Jump directly from `Event #id` citations to raw log lines and inspect the `root -> downstream` cascade flow.
+- **1-Minute Error Timeline Chart & Incident Deletion (`DELETE /api/v1/incidents/{id}`)**: Visual error-rate timeline chart on Overview & Analytics and one-click incident cleanup.
+
 ## What's New in v4.0
 - **Real-Time SSE Live Incident Stream (`GET /api/v1/workspaces/{id}/stream`)**: Automatically pushes newly detected incidents to the React UI with live toast alerts.
 - **Automated Fix Suggestions & Blast-Radius Analysis (`GET /api/v1/incidents/{id}/fix-suggestions`)**: Generates concrete code/config patches, downstream cascade blast radius, and verification checklists.

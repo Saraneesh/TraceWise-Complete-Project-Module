@@ -10,6 +10,7 @@ from ..analysis.code_context import resolve_code_context
 from ..analysis.fix_advisor import build_fix_suggestion
 from ..database import get_db
 from ..models import (
+    AlertDelivery,
     AnalysisReport,
     Feedback,
     Incident,
@@ -69,6 +70,20 @@ def update_incident_status(
     db.commit()
     db.refresh(inc)
     return inc
+
+
+@router.delete("/{incident_id}", status_code=204)
+def delete_incident(incident_id: int, db: Session = Depends(get_db)) -> None:
+    inc = db.query(Incident).filter(Incident.id == incident_id).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    db.query(AlertDelivery).filter(AlertDelivery.incident_id == incident_id).delete()
+    db.query(Feedback).filter(Feedback.incident_id == incident_id).delete()
+    db.query(AnalysisReport).filter(AnalysisReport.incident_id == incident_id).delete()
+    db.query(RootCauseCandidate).filter(RootCauseCandidate.incident_id == incident_id).delete()
+    db.query(IncidentEvent).filter(IncidentEvent.incident_id == incident_id).delete()
+    db.delete(inc)
+    db.commit()
 
 
 @router.get("/{incident_id}/report.md", response_class=PlainTextResponse)

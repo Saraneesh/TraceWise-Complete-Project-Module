@@ -14,7 +14,7 @@ from ..config import settings
 from ..database import get_db
 from ..models import LogEvent, Service, Upload, Workspace
 from ..parser.log_parser import parse_log_lines
-from ..schemas import UploadResponse
+from ..schemas import RawLogUploadIn, UploadResponse
 from ..security import rate_limit_ingestion, verify_workspace_token
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
@@ -68,6 +68,74 @@ def _ensure_default_workspace(db: Session, workspace_id: int) -> Workspace:
     raise HTTPException(status_code=404, detail=f"Workspace {workspace_id} not found")
 
 
+def _ingest_log_text(
+    db: Session,
+    workspace_id: int,
+    filename: str,
+    storage_path: str,
+    text: str,
+) -> UploadResponse:
+    """Persist, parse, redact, and analyse raw log text."""
+    upload = Upload(
+        workspace_id=workspace_id,
+        filename=filename,
+        storage_path=storage_path,
+        status="processing",
+    )
+    db.add(upload)
+    db.flush()
+
+    parsed = parse_log_lines(text.splitlines())
+    service_cache = {
+        s.service_name: s.id
+        for s in db.query(Service).filter(Service.workspace_id == workspace_id).all()
+    }
+
+    created_events: list[LogEvent] = []
+    for ev in parsed.events:
+        row = LogEvent(
+            upload_id=upload.id,
+            workspace_id=workspace_id,
+            service_id=service_cache.get(ev.service),
+            service_name=ev.service,
+            timestamp=ev.timestamp,
+            severity=ev.severity,
+            message=ev.message,
+            normalized_message=ev.normalized_message,
+            exception_type=ev.exception_type,
+            file_ref=ev.file_ref,
+            trace_id=ev.trace_id,
+            raw_line=ev.raw_line,
+            line_number=ev.line_number,
+            was_redacted=ev.was_redacted,
+            is_malformed=ev.is_malformed,
+            out_of_order=ev.out_of_order,
+        )
+        db.add(row)
+        created_events.append(row)
+
+    upload.total_lines = parsed.total_lines
+    upload.parsed_count = parsed.parsed_count
+    upload.malformed_count = parsed.malformed_count
+    upload.redacted_count = parsed.redacted_count
+    upload.status = "completed"
+    db.flush()
+
+    incidents = run_analysis_pipeline(db, workspace_id, created_events)
+    return UploadResponse(
+        id=upload.id,
+        workspace_id=upload.workspace_id,
+        filename=upload.filename,
+        status=upload.status,
+        total_lines=upload.total_lines,
+        parsed_count=upload.parsed_count,
+        malformed_count=upload.malformed_count,
+        redacted_count=upload.redacted_count,
+        incidents_created=len(incidents),
+        uploaded_at=upload.uploaded_at,
+    )
+
+
 @router.post("", response_model=UploadResponse, status_code=201)
 async def upload_log_file(
     request: Request,
@@ -97,68 +165,32 @@ async def upload_log_file(
     dest_path = settings.upload_dir / safe_name
     dest_path.write_bytes(raw_bytes)
 
-    upload = Upload(
-        workspace_id=workspace_id,
-        filename=orig_name,
-        storage_path=str(dest_path),
-        status="processing",
-    )
-    db.add(upload)
-    db.flush()
-
     text = raw_bytes.decode("utf-8", errors="replace")
-    parsed = parse_log_lines(text.splitlines())
+    return _ingest_log_text(db, workspace_id, orig_name, str(dest_path), text)
 
-    service_cache = {
-        s.service_name: s.id
-        for s in db.query(Service).filter(Service.workspace_id == workspace_id).all()
-    }
 
-    created_events: list[LogEvent] = []
-    for ev in parsed.events:
-        svc_id = service_cache.get(ev.service)
-        row = LogEvent(
-            upload_id=upload.id,
-            workspace_id=workspace_id,
-            service_id=svc_id,
-            service_name=ev.service,
-            timestamp=ev.timestamp,
-            severity=ev.severity,
-            message=ev.message,
-            normalized_message=ev.normalized_message,
-            exception_type=ev.exception_type,
-            file_ref=ev.file_ref,
-            trace_id=ev.trace_id,
-            raw_line=ev.raw_line,
-            line_number=ev.line_number,
-            was_redacted=ev.was_redacted,
-            is_malformed=ev.is_malformed,
-            out_of_order=ev.out_of_order,
-        )
-        db.add(row)
-        created_events.append(row)
+@router.post("/raw", response_model=UploadResponse, status_code=201)
+def upload_raw_logs(
+    request: Request,
+    payload: RawLogUploadIn,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> UploadResponse:
+    """Ingest pasted raw log text or stack traces directly from the dashboard."""
+    rate_limit_ingestion(request)
+    _ensure_default_workspace(db, payload.workspace_id)
+    verify_workspace_token(payload.workspace_id, authorization, db)
 
-    upload.total_lines = parsed.total_lines
-    upload.parsed_count = parsed.parsed_count
-    upload.malformed_count = parsed.malformed_count
-    upload.redacted_count = parsed.redacted_count
-    upload.status = "completed"
-    db.flush()
+    raw_bytes = payload.content.encode("utf-8", errors="replace")
+    if len(raw_bytes) > settings.max_upload_bytes:
+        raise HTTPException(status_code=413, detail=f"Payload exceeds {settings.max_upload_bytes} byte limit")
 
-    incidents = run_analysis_pipeline(db, workspace_id, created_events)
+    safe_name = f"{uuid.uuid4().hex}.log"
+    dest_path = settings.upload_dir / safe_name
+    dest_path.write_bytes(raw_bytes)
 
-    return UploadResponse(
-        id=upload.id,
-        workspace_id=upload.workspace_id,
-        filename=upload.filename,
-        status=upload.status,
-        total_lines=upload.total_lines,
-        parsed_count=upload.parsed_count,
-        malformed_count=upload.malformed_count,
-        redacted_count=upload.redacted_count,
-        incidents_created=len(incidents),
-        uploaded_at=upload.uploaded_at,
-    )
+    clean_name = Path(payload.filename or "pasted.log").name
+    return _ingest_log_text(db, payload.workspace_id, clean_name, str(dest_path), payload.content)
 
 
 @router.get("/{upload_id}", response_model=UploadResponse)

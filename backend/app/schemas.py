@@ -257,6 +257,18 @@ class ServiceStatOut(BaseModel):
     error_events: int
 
 
+class TimelineBucketOut(BaseModel):
+    bucket: str
+    total: int
+    errors: int
+
+
+class RawLogUploadIn(BaseModel):
+    workspace_id: int = 1
+    filename: str = "pasted.log"
+    content: str = Field(min_length=1)
+
+
 class WorkspaceAnalyticsOut(BaseModel):
     total_incidents: int
     total_events: int
@@ -266,3 +278,4 @@ class WorkspaceAnalyticsOut(BaseModel):
     by_severity: dict[str, int]
     by_status: dict[str, int]
     top_failing_services: list[ServiceStatOut]
+    error_timeline: list[TimelineBucketOut] = Field(default_factory=list)

@@ -110,10 +110,12 @@ export default function App() {
 
   // Upload & OTel state
   const [file, setFile] = useState(null);
+  const [rawLogText, setRawLogText] = useState("");
   const [uploading, setUploading] = useState(false);
   const [uploadResult, setUploadResult] = useState(null);
   const [uploadError, setUploadError] = useState("");
   const [otelStatus, setOtelStatus] = useState("");
+  const [selectedGraphSvc, setSelectedGraphSvc] = useState(null);
 
   // Timeline filters
   const [sevFilter, setSevFilter] = useState("");
@@ -264,6 +266,45 @@ export default function App() {
       setUploadError(err.message);
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function handleRawUpload(e) {
+    e.preventDefault();
+    if (!rawLogText.trim()) return;
+    setUploading(true);
+    setUploadError("");
+    setUploadResult(null);
+    try {
+      const res = await fetch(`${API_BASE}/uploads/raw`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace_id: activeWsId,
+          filename: "pasted.log",
+          content: rawLogText,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Raw log analysis failed");
+      setUploadResult(data);
+      await loadWorkspaceData(activeWsId);
+    } catch (err) {
+      setUploadError(err.message);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleDeleteIncident(e, incId) {
+    e.stopPropagation();
+    const res = await fetch(`${API_BASE}/incidents/${incId}`, { method: "DELETE" });
+    if (res.ok) {
+      if (selectedIncident?.id === incId) {
+        setSelectedIncident(null);
+        setTab("incidents");
+      }
+      await loadWorkspaceData(activeWsId);
     }
   }
 
@@ -583,6 +624,42 @@ export default function App() {
             </div>
 
             <div className="card">
+              <h3>Error Rate Timeline (1-Min Buckets)</h3>
+              {!analytics?.error_timeline?.length ? (
+                <p style={{ color: "var(--muted)" }}>No timestamped events recorded yet.</p>
+              ) : (
+                <div style={{ display: "flex", alignItems: "flex-end", gap: 10, height: 120, paddingTop: 12 }}>
+                  {analytics.error_timeline.map((b) => {
+                    const maxTotal = Math.max(1, ...analytics.error_timeline.map((x) => x.total));
+                    const totalH = Math.max(10, Math.round((b.total / maxTotal) * 84));
+                    const errH = Math.round((b.errors / Math.max(1, b.total)) * totalH);
+                    return (
+                      <div key={b.bucket} style={{ flex: 1, textAlign: "center" }}>
+                        <div
+                          title={`${b.bucket}: ${b.errors} error(s) / ${b.total} total`}
+                          style={{
+                            height: totalH,
+                            background: "rgba(79, 140, 255, 0.35)",
+                            borderRadius: 6,
+                            display: "flex",
+                            flexDirection: "column",
+                            justifyContent: "flex-end",
+                            overflow: "hidden",
+                          }}
+                        >
+                          <div style={{ height: errH, background: "var(--error)" }} />
+                        </div>
+                        <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                          {b.bucket}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="card">
               <h3>Top Failing Services</h3>
               {!analytics?.top_failing_services?.length ? (
                 <p style={{ color: "var(--muted)" }}>No service errors recorded yet.</p>
@@ -643,6 +720,59 @@ export default function App() {
             </div>
 
             <div className="card">
+              <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+                <h2 style={{ margin: 0 }}>Paste Raw Logs / Stack Trace Sandbox</h2>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() =>
+                    setRawLogText(
+                      "2026-12-22 10:35:05 ERROR payment-service TimeoutError: Payment gateway timed out trace_id=trace-paste-1\n" +
+                        "2026-12-22 10:35:06 ERROR order-service NullPointerException in OrderService.java:25 trace_id=trace-paste-1"
+                    )
+                  }
+                >
+                  Load Sample Cascade
+                </button>
+              </div>
+              <form onSubmit={handleRawUpload}>
+                <textarea
+                  rows={5}
+                  style={{
+                    width: "100%",
+                    background: "#080c18",
+                    color: "#fff",
+                    border: "1px solid var(--border)",
+                    borderRadius: 8,
+                    padding: 10,
+                    fontFamily: "monospace",
+                    fontSize: 13,
+                  }}
+                  placeholder="Paste plain-text logs, JSON logs, or Java stack traces here..."
+                  value={rawLogText}
+                  onChange={(e) => setRawLogText(e.target.value)}
+                />
+                <button className="btn" type="submit" style={{ marginTop: 10 }} disabled={!rawLogText.trim() || uploading}>
+                  Analyze Pasted Logs
+                </button>
+              </form>
+            </div>
+
+            <div className="card">
+              <h2>V2 Agent &amp; V3 SDK Quick-Start</h2>
+              <div className="code-block" style={{ padding: 12, fontFamily: "monospace", fontSize: 12.5 }}>
+                <div># V2 Live Log Watcher (tails terminal log file automatically):</div>
+                <div style={{ color: "var(--ok)" }}>
+                  python -m agent.log_watcher demo_java/app.log --workspace-id {activeWsId} --from-start
+                </div>
+                <div style={{ marginTop: 8 }}># V1/Local CLI Root-Cause Analysis:</div>
+                <div style={{ color: "var(--accent)" }}>
+                  python -m backend.app.cli analyze samples/sample_chain.log
+                </div>
+              </div>
+            </div>
+
+            <div className="card">
               <h2>OpenTelemetry (OTLP JSON) Trace Ingestion</h2>
               <p style={{ color: "var(--muted)" }}>
                 Send OpenTelemetry <code>resourceSpans</code> directly to <code>POST /api/v1/otel/traces</code> to correlate distributed error spans.
@@ -693,6 +823,7 @@ export default function App() {
                     <th>Primary Service</th>
                     <th>Events</th>
                     <th>Anomaly</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -709,6 +840,11 @@ export default function App() {
                       <td className="mono">{inc.primary_service}</td>
                       <td>{inc.event_count}</td>
                       <td>{inc.has_anomaly ? <span className="badge badge-warn">Spike</span> : "—"}</td>
+                      <td>
+                        <button className="btn btn-danger" onClick={(e) => handleDeleteIncident(e, inc.id)}>
+                          Delete
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -747,7 +883,36 @@ export default function App() {
                 </div>
               </div>
               {selectedIncident.report && (
-                <p style={{ marginTop: 12, lineHeight: 1.5 }}>{selectedIncident.report.summary}</p>
+                <>
+                  <p style={{ marginTop: 12, lineHeight: 1.5 }}>{selectedIncident.report.summary}</p>
+                  {selectedIncident.report.cited_event_ids?.length > 0 && (
+                    <div className="row" style={{ marginTop: 8 }}>
+                      <span style={{ fontSize: 12, color: "var(--muted)" }}>Cited Evidence:</span>
+                      {selectedIncident.report.cited_event_ids.map((eid) => (
+                        <button
+                          key={eid}
+                          className="btn btn-secondary"
+                          style={{ padding: "4px 10px", fontSize: 12 }}
+                          onClick={() => setHighlightedEventId(eid)}
+                        >
+                          Event #{eid}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+              {fixSuggestion?.blast_radius_services?.length > 0 && (
+                <div className="row" style={{ marginTop: 12 }}>
+                  <span style={{ fontSize: 12, color: "var(--muted)" }}>Cascade Path:</span>
+                  <span className="badge badge-error">{fixSuggestion.root_service} (Root Cause)</span>
+                  {fixSuggestion.blast_radius_services.map((svc) => (
+                    <span key={svc} className="row" style={{ gap: 6 }}>
+                      <span style={{ color: "var(--muted)" }}>&rarr;</span>
+                      <span className="badge badge-warn">{svc}</span>
+                    </span>
+                  ))}
+                </div>
               )}
               {selectedIncident.limitations?.length > 0 && (
                 <div className="warn-box" style={{ marginTop: 10 }}>
@@ -968,8 +1133,13 @@ export default function App() {
               {graph.nodes.map((node) => {
                 const isPrimary = selectedIncident?.primary_service === node.name;
                 const inIncident = incidentServices.has(node.name);
+                const isSelected = selectedGraphSvc === node.name;
                 return (
-                  <g key={node.name}>
+                  <g
+                    key={node.name}
+                    style={{ cursor: "pointer" }}
+                    onClick={() => setSelectedGraphSvc(node.name)}
+                  >
                     <rect
                       x={node.x - 68}
                       y={node.y - 22}
@@ -983,8 +1153,8 @@ export default function App() {
                           ? "rgba(245, 183, 71, 0.18)"
                           : "#1a2340"
                       }
-                      stroke={isPrimary ? "#ff5d6c" : inIncident ? "#f5b747" : "#4f8cff"}
-                      strokeWidth="2"
+                      stroke={isSelected ? "#34d399" : isPrimary ? "#ff5d6c" : inIncident ? "#f5b747" : "#4f8cff"}
+                      strokeWidth={isSelected ? "3" : "2"}
                     />
                     <text x={node.x} y={node.y + 5} textAnchor="middle" fill="#fff" fontSize="12.5" fontWeight="600">
                       {node.name}
@@ -993,6 +1163,28 @@ export default function App() {
                 );
               })}
             </svg>
+            {selectedGraphSvc && (
+              <div className="evidence-box" style={{ marginTop: 14 }}>
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <strong className="mono">{selectedGraphSvc}</strong>
+                  <button className="btn btn-secondary" onClick={() => setSelectedGraphSvc(null)}>
+                    Close
+                  </button>
+                </div>
+                <p style={{ margin: "6px 0", fontSize: 13 }}>
+                  Depends on:{" "}
+                  <span className="mono">
+                    {(
+                      workspace?.services.find((s) => s.service_name === selectedGraphSvc)?.depends_on || []
+                    ).join(", ") || "none"}
+                  </span>
+                </p>
+                <p style={{ margin: "6px 0", fontSize: 13 }}>
+                  Incidents initiated by {selectedGraphSvc}:{" "}
+                  <strong>{incidents.filter((i) => i.primary_service === selectedGraphSvc).length}</strong>
+                </p>
+              </div>
+            )}
           </div>
         )}
 
