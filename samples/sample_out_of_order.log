@@ -1,0 +1,3 @@
+2026-12-22 12:00:05 INFO order-service Request received
+2026-12-22 12:00:02 ERROR payment-service Delayed log flush from payment-service
+2026-12-22 12:00:08 ERROR order-service Order aborted due to payment failure

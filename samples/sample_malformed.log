@@ -1,0 +1,6 @@
+2026-12-22 11:00:01 INFO auth-service Health check OK
+this is a completely malformed log line without timestamp
+2026-12-22 11:00:02 WARN db-pool Connection pool at 85% capacity
+   at OrderService.createOrder(OrderService.java:25)
+random noise ### $$$
+2026-12-22 11:00:04 ERROR db-pool SQLException: Connection timed out after 5000ms

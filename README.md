@@ -1,0 +1,62 @@
+# TraceWise — AI Software Bug Root-Cause Assistant
+
+TraceWise is a full-stack log-analysis and incident root-cause investigation platform built with **Python, FastAPI, SQLAlchemy (SQLite/PostgreSQL), scikit-learn, React, and Docker**.
+
+Instead of merely detecting that an exception occurred, TraceWise correlates logs across services, builds an incident timeline, ranks likely initiating root causes with transparent evidence, flags anomalous error spikes, and generates grounded next-step recommendations.
+
+## Architecture & Collection Modes
+
+1. **V1 — Manual Log Upload (`POST /api/v1/uploads`)**: Upload `.log`, `.txt`, `.json`, or `.out` files via the React UI or API.
+2. **V2 — Automatic Terminal Log Watcher (`agent/log_watcher.py`)**: Tails a growing log file (e.g. `java OrderServiceDemo > app.log 2>&1`) and streams new events to `/api/v1/events`.
+3. **V3 — Direct Application SDKs (`sdks/python/`, `sdks/java/`)**: Send caught exceptions directly from Python or Java `catch` blocks to `/api/v1/events`.
+4. **V4 — Multi-Service Correlation**: Connects `trace_id`s and configured service dependencies (`api-gateway` $\rightarrow$ `order-service` $\rightarrow$ `payment-service` $\rightarrow$ `db-pool`).
+
+## 4-Stage Root-Cause Analysis Pipeline
+
+- **Stage A — Rule-based Baseline:** Timestamp normalization (UTC), secret/PII redaction, message normalization & grouping, `trace_id` linkage, and directed service dependency graph traversal.
+- **Stage B — Anomaly Detection:** Fixed 1-minute window error aggregation with statistical Z-score thresholds and `IsolationForest` comparison.
+- **Stage C — Transparent Candidate Scoring:** Combines Trace Linkage (`0.30`), Temporal Order (`0.20`), Dependency Direction (`0.20`), Anomaly Strength (`0.15`), and Recurrence (`0.15`) into a ranked confidence indicator with clickable supporting evidence.
+- **Stage D — Grounded Explanation:** Generates summaries and recommended checks citing validated `event_id`s, while surfacing uncertainty and limitations (such as missing `trace_id`s or out-of-order timestamps).
+
+## Quick Start
+
+### 1. CLI (Parser)
+```bash
+python -m backend.app.cli parse samples/sample.log
+```
+
+### 2. Backend API (FastAPI)
+```bash
+pip install -r requirements.txt
+uvicorn backend.app.main:app --reload
+```
+API docs: `http://127.0.0.1:8000/docs`
+
+### 3. Frontend Dashboard (React + Vite)
+```bash
+cd frontend
+npm install
+npm run dev
+```
+UI: `http://localhost:5173`
+
+### 4. Run Tests & 25-Scenario Evaluation
+```bash
+pytest tests/ -v
+python -m eval.run_eval
+```
+
+### 5. Java Microservice Demo
+```bash
+javac -d demo_java/build demo_java/OrderServiceDemo.java
+java -cp demo_java/build OrderServiceDemo > demo_java/app.log
+```
+Upload `demo_java/app.log` in TraceWise or stream it with:
+```bash
+python -m agent.log_watcher demo_java/app.log --from-start
+```
+
+### 6. Docker Compose (Production-style)
+```bash
+docker compose up --build
+```

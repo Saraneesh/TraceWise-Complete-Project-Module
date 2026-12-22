@@ -1,0 +1,6 @@
+2026-12-22 10:35:00 INFO api-gateway Incoming checkout request trace_id=trace-abc-123
+2026-12-22 10:35:01 INFO order-service Creating order 4812 trace_id=trace-abc-123
+2026-12-22 10:35:02 INFO payment-service Charging card for order 4812 trace_id=trace-abc-123
+2026-12-22 10:35:05 ERROR payment-service TimeoutError: Payment gateway request timed out after 3000ms trace_id=trace-abc-123
+2026-12-22 10:35:06 ERROR order-service OrderServiceException: Payment failed for order 4812 at OrderService.java:42 trace_id=trace-abc-123
+2026-12-22 10:35:07 ERROR api-gateway Upstream 502 Bad Gateway from order-service trace_id=trace-abc-123
