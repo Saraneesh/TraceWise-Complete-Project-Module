@@ -16,18 +16,23 @@ from .api import (
     routes_workspaces,
 )
 from .config import settings
-from .database import init_db
+from .database import SessionLocal, init_db
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    db = SessionLocal()
+    try:
+        routes_uploads._ensure_default_workspace(db, 1)
+    finally:
+        db.close()
     yield
 
 
 app = FastAPI(
     title="TraceWise — AI Software Bug Root-Cause Assistant",
-    version="3.0.0",
+    version="4.0.0",
     lifespan=lifespan,
 )
 

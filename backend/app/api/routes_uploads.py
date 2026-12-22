@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..analysis.pipeline import run_analysis_pipeline
@@ -20,6 +22,9 @@ router = APIRouter(prefix="/uploads", tags=["uploads"])
 ALLOWED_EXTENSIONS = {".log", ".txt", ".json", ".out"}
 
 
+_SEED_LOCK = threading.Lock()
+
+
 def _ensure_default_workspace(db: Session, workspace_id: int) -> Workspace:
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
     if ws:
@@ -27,20 +32,39 @@ def _ensure_default_workspace(db: Session, workspace_id: int) -> Workspace:
     if workspace_id == 1:
         from ..models import User
 
-        user = db.query(User).first()
-        if not user:
-            user = User(name="Default Developer", email="dev@tracewise.local", password_hash="local-dev")
-            db.add(user)
-            db.flush()
-        ws = Workspace(id=1, owner_id=user.id, name="Default Workspace", description="Default local workspace")
-        db.add(ws)
-        db.flush()
-        # Seed default microservice dependencies for quick demo
-        db.add(Service(workspace_id=1, service_name="api-gateway", depends_on=["order-service", "auth-service"]))
-        db.add(Service(workspace_id=1, service_name="order-service", depends_on=["payment-service", "db-pool"]))
-        db.add(Service(workspace_id=1, service_name="payment-service", depends_on=["db-pool"]))
-        db.commit()
-        return ws
+        with _SEED_LOCK:
+            ws = db.query(Workspace).filter(Workspace.id == 1).first()
+            if ws:
+                return ws
+            try:
+                user = db.query(User).filter(User.email == "dev@tracewise.local").first()
+                if not user:
+                    user = db.query(User).first()
+                if not user:
+                    user = User(name="Default Developer", email="dev@tracewise.local", password_hash="local-dev")
+                    db.add(user)
+                    db.flush()
+                ws = Workspace(
+                    id=1,
+                    owner_id=user.id,
+                    name="Default Workspace",
+                    description="Default local workspace",
+                )
+                db.add(ws)
+                db.flush()
+                # Seed default microservice dependencies for quick demo
+                db.add(Service(workspace_id=1, service_name="api-gateway", depends_on=["order-service", "auth-service"]))
+                db.add(Service(workspace_id=1, service_name="order-service", depends_on=["payment-service", "db-pool"]))
+                db.add(Service(workspace_id=1, service_name="payment-service", depends_on=["db-pool"]))
+                db.commit()
+                db.refresh(ws)
+                return ws
+            except IntegrityError:
+                db.rollback()
+                ws = db.query(Workspace).filter(Workspace.id == 1).first()
+                if ws:
+                    return ws
+                raise
     raise HTTPException(status_code=404, detail=f"Workspace {workspace_id} not found")
 
 
