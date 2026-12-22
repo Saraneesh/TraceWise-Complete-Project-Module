@@ -78,6 +78,46 @@ function Icon({ name }) {
   }
 }
 
+function renderInlineTokens(text) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="mono"
+          style={{ background: "var(--panel)", padding: "1px 5px", borderRadius: 4 }}
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function renderAiMessage(text) {
+  const segments = String(text || "").split(/(```[\s\S]*?```)/g);
+  return segments.map((seg, idx) => {
+    if (seg.startsWith("```") && seg.endsWith("```")) {
+      const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, "");
+      return (
+        <pre
+          key={idx}
+          className="code-block"
+          style={{ padding: 10, fontFamily: "monospace", fontSize: 12, whiteSpace: "pre-wrap" }}
+        >
+          {inner.trim()}
+        </pre>
+      );
+    }
+    return <span key={idx}>{renderInlineTokens(seg)}</span>;
+  });
+}
+
 function SeverityBadge({ severity }) {
   const s = (severity || "INFO").toUpperCase();
   const cls =
@@ -920,7 +960,7 @@ export default function App() {
                       <div className="chat-thread" style={{ flex: 1 }}>
                         {chatHistory.map((m, idx) => (
                           <div key={idx} className={`chat-bubble ${m.role === "user" ? "chat-user" : "chat-ai"}`}>
-                            <div>{m.text}</div>
+                            <div>{m.role === "ai" ? renderAiMessage(m.text) : m.text}</div>
                             {m.cited?.length > 0 && (
                               <div className="row" style={{ marginTop: 8 }}>
                                 {m.cited.map((eid) => (
