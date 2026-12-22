@@ -13,11 +13,66 @@ function SeverityBadge({ severity }) {
   return <span className={`badge ${cls}`}>{s}</span>;
 }
 
+function computeGraphLayout(services) {
+  if (!services?.length) return { nodes: [], edges: [] };
+  const names = new Set(services.map((s) => s.service_name));
+  services.forEach((s) => (s.depends_on || []).forEach((d) => names.add(d)));
+  const allNames = [...names];
+
+  const depsMap = Object.fromEntries(services.map((s) => [s.service_name, s.depends_on || []]));
+  const depthMemo = {};
+  const visiting = new Set();
+
+  function getDepth(name) {
+    if (depthMemo[name] !== undefined) return depthMemo[name];
+    if (visiting.has(name)) return 0;
+    visiting.add(name);
+    const deps = depsMap[name] || [];
+    const d = deps.length === 0 ? 0 : 1 + Math.max(...deps.map(getDepth));
+    visiting.delete(name);
+    depthMemo[name] = d;
+    return d;
+  }
+
+  allNames.forEach(getDepth);
+  const maxDepth = Math.max(0, ...Object.values(depthMemo));
+  const byLayer = {};
+  allNames.forEach((n) => {
+    const col = maxDepth - depthMemo[n];
+    byLayer[col] = byLayer[col] || [];
+    byLayer[col].push(n);
+  });
+
+  const positions = {};
+  const colWidth = 195;
+  Object.entries(byLayer).forEach(([colStr, list]) => {
+    const col = Number(colStr);
+    const x = 105 + col * colWidth;
+    list.forEach((name, idx) => {
+      const spacing = 260 / (list.length + 1);
+      const y = spacing * (idx + 1);
+      positions[name] = { name, x, y };
+    });
+  });
+
+  const edges = [];
+  services.forEach((s) => {
+    (s.depends_on || []).forEach((dep) => {
+      if (positions[s.service_name] && positions[dep]) {
+        edges.push({ from: s.service_name, to: dep });
+      }
+    });
+  });
+
+  return { nodes: Object.values(positions), edges, positions };
+}
+
 export default function App() {
   const [tab, setTab] = useState("upload");
   const [incidents, setIncidents] = useState([]);
   const [selectedIncident, setSelectedIncident] = useState(null);
   const [timeline, setTimeline] = useState([]);
+  const [codeContext, setCodeContext] = useState([]);
   const [highlightedEventId, setHighlightedEventId] = useState(null);
   const [workspace, setWorkspace] = useState(null);
 
@@ -31,8 +86,22 @@ export default function App() {
   const [sevFilter, setSevFilter] = useState("");
   const [svcFilter, setSvcFilter] = useState("");
 
-  // Feedback state
+  // Feedback & simulator
   const [fbMsg, setFbMsg] = useState("");
+  const [simulating, setSimulating] = useState(false);
+
+  // Evaluation benchmark
+  const [evalMetrics, setEvalMetrics] = useState(null);
+  const [runningEval, setRunningEval] = useState(false);
+
+  // Settings: services, tokens, retention
+  const [newSvcName, setNewSvcName] = useState("");
+  const [newSvcDeps, setNewSvcDeps] = useState("");
+  const [tokens, setTokens] = useState([]);
+  const [newTokenName, setNewTokenName] = useState("");
+  const [createdTokenSecret, setCreatedTokenSecret] = useState("");
+  const [retentionDays, setRetentionDays] = useState(30);
+  const [settingsMsg, setSettingsMsg] = useState("");
 
   async function loadIncidents() {
     const res = await fetch(`${API_BASE}/incidents?workspace_id=1`);
@@ -44,13 +113,20 @@ export default function App() {
     if (res.ok) setWorkspace(await res.json());
   }
 
+  async function loadTokens() {
+    const res = await fetch(`${API_BASE}/workspaces/1/tokens`);
+    if (res.ok) setTokens(await res.json());
+  }
+
   async function openIncident(incId) {
-    const [detRes, tlRes] = await Promise.all([
+    const [detRes, tlRes, ctxRes] = await Promise.all([
       fetch(`${API_BASE}/incidents/${incId}`),
       fetch(`${API_BASE}/incidents/${incId}/timeline`),
+      fetch(`${API_BASE}/incidents/${incId}/code-context`),
     ]);
     if (detRes.ok) setSelectedIncident(await detRes.json());
     if (tlRes.ok) setTimeline(await tlRes.json());
+    if (ctxRes.ok) setCodeContext(await ctxRes.json());
     setHighlightedEventId(null);
     setFbMsg("");
     setTab("details");
@@ -59,6 +135,7 @@ export default function App() {
   useEffect(() => {
     loadIncidents();
     loadWorkspace();
+    loadTokens();
   }, []);
 
   async function handleUpload(e) {
@@ -80,6 +157,89 @@ export default function App() {
       setUploadError(err.message);
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function handleSimulateCascade() {
+    setSimulating(true);
+    try {
+      const res = await fetch(`${API_BASE}/demo/simulate?workspace_id=1`, { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        await loadIncidents();
+        if (data.incident_ids?.length) {
+          await openIncident(data.incident_ids[0]);
+        }
+      }
+    } finally {
+      setSimulating(false);
+    }
+  }
+
+  async function handleRunEval() {
+    setRunningEval(true);
+    try {
+      const res = await fetch(`${API_BASE}/evaluation/run`);
+      if (res.ok) setEvalMetrics(await res.json());
+    } finally {
+      setRunningEval(false);
+    }
+  }
+
+  async function handleAddService(e) {
+    e.preventDefault();
+    if (!newSvcName.trim() || !workspace) return;
+    const deps = newSvcDeps
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const updated = [
+      ...workspace.services.filter((s) => s.service_name !== newSvcName.trim()),
+      { service_name: newSvcName.trim(), depends_on: deps },
+    ];
+    const res = await fetch(`${API_BASE}/workspaces/1/services`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updated),
+    });
+    if (res.ok) {
+      setWorkspace(await res.json());
+      setNewSvcName("");
+      setNewSvcDeps("");
+      setSettingsMsg("Service dependency graph updated.");
+    }
+  }
+
+  async function handleCreateToken(e) {
+    e.preventDefault();
+    if (!newTokenName.trim()) return;
+    const res = await fetch(`${API_BASE}/workspaces/1/tokens`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newTokenName.trim() }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setCreatedTokenSecret(data.raw_token || "");
+      setNewTokenName("");
+      await loadTokens();
+    }
+  }
+
+  async function handleRevokeToken(tokenId) {
+    const res = await fetch(`${API_BASE}/workspaces/1/tokens/${tokenId}`, { method: "DELETE" });
+    if (res.ok) await loadTokens();
+  }
+
+  async function handlePurgeLogs() {
+    const res = await fetch(`${API_BASE}/workspaces/1/retention/purge?days=${retentionDays}`, {
+      method: "POST",
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setSettingsMsg(
+        `Retention purge complete: removed ${data.deleted_events} event(s) and ${data.deleted_uploads} upload(s) older than ${data.retention_days} day(s).`
+      );
     }
   }
 
@@ -108,6 +268,8 @@ export default function App() {
 
   const timelineServices = [...new Set(timeline.map((e) => e.service_name))];
   const highlightedEvent = timeline.find((e) => e.id === highlightedEventId);
+  const incidentServices = new Set(timeline.map((e) => e.service_name));
+  const graph = computeGraphLayout(workspace?.services || []);
 
   return (
     <div className="layout">
@@ -115,6 +277,10 @@ export default function App() {
         <div className="brand">
           Trace<span>Wise</span>
         </div>
+        <div className="brand-sub">AI Bug Root-Cause Assistant v2.0</div>
+        <button className="btn" style={{ marginBottom: 10 }} onClick={handleSimulateCascade} disabled={simulating}>
+          {simulating ? "Simulating..." : "Simulate Live Cascade"}
+        </button>
         <button className={`nav-btn ${tab === "upload" ? "active" : ""}`} onClick={() => setTab("upload")}>
           Upload Logs
         </button>
@@ -138,8 +304,11 @@ export default function App() {
         <button className={`nav-btn ${tab === "graph" ? "active" : ""}`} onClick={() => setTab("graph")}>
           Service Graph
         </button>
+        <button className={`nav-btn ${tab === "eval" ? "active" : ""}`} onClick={() => setTab("eval")}>
+          Evaluation Metrics
+        </button>
         <button className={`nav-btn ${tab === "settings" ? "active" : ""}`} onClick={() => setTab("settings")}>
-          Settings
+          Settings &amp; Tokens
         </button>
       </aside>
 
@@ -172,11 +341,7 @@ export default function App() {
                   <span className="badge badge-ok">Incidents created: {uploadResult.incidents_created}</span>
                 </div>
                 {uploadResult.incidents_created > 0 && (
-                  <button
-                    className="btn btn-secondary"
-                    style={{ marginTop: 10 }}
-                    onClick={() => setTab("incidents")}
-                  >
+                  <button className="btn btn-secondary" style={{ marginTop: 10 }} onClick={() => setTab("incidents")}>
                     View Incidents
                   </button>
                 )}
@@ -194,7 +359,9 @@ export default function App() {
               </button>
             </div>
             {incidents.length === 0 ? (
-              <p style={{ color: "var(--muted)" }}>No incidents yet. Upload a log file or stream events via SDK.</p>
+              <p style={{ color: "var(--muted)" }}>
+                No incidents yet. Upload a log file or click <strong>Simulate Live Cascade</strong>.
+              </p>
             ) : (
               <table>
                 <thead>
@@ -233,24 +400,25 @@ export default function App() {
                 <h2 style={{ margin: 0 }}>
                   Incident #{selectedIncident.id}: {selectedIncident.title}
                 </h2>
-                <SeverityBadge severity={selectedIncident.severity} />
+                <div className="row">
+                  {selectedIncident.report?.mode && (
+                    <span className="badge badge-info">{selectedIncident.report.mode}</span>
+                  )}
+                  <SeverityBadge severity={selectedIncident.severity} />
+                </div>
               </div>
               {selectedIncident.report && (
                 <p style={{ marginTop: 12, lineHeight: 1.5 }}>{selectedIncident.report.summary}</p>
               )}
               {selectedIncident.limitations?.length > 0 && (
                 <div className="warn-box" style={{ marginTop: 10 }}>
-                  <strong>Uncertainty &amp; Limitations:</strong>{" "}
-                  {selectedIncident.limitations.join(" | ")}
+                  <strong>Uncertainty &amp; Limitations:</strong> {selectedIncident.limitations.join(" | ")}
                 </div>
               )}
             </div>
 
             <div className="card">
               <h3>Ranked Root-Cause Candidates</h3>
-              <p style={{ color: "var(--muted)", fontSize: 13 }}>
-                Scores are transparent ranking indicators combining trace linkage, temporal order, dependency direction, anomaly strength, and recurrence. Click a candidate to inspect its raw log line.
-              </p>
               {selectedIncident.candidates.map((cand) => (
                 <div key={cand.id} className="evidence-box" style={{ marginBottom: 12 }}>
                   <div className="row" style={{ justifyContent: "space-between" }}>
@@ -268,16 +436,10 @@ export default function App() {
                     ))}
                   </ul>
                   <div className="row">
-                    <button
-                      className="btn btn-secondary"
-                      onClick={() => setHighlightedEventId(cand.event_id)}
-                    >
+                    <button className="btn btn-secondary" onClick={() => setHighlightedEventId(cand.event_id)}>
                       Inspect Event #{cand.event_id}
                     </button>
-                    <button
-                      className="btn btn-secondary"
-                      onClick={() => submitFeedback(cand.id, true)}
-                    >
+                    <button className="btn btn-secondary" onClick={() => submitFeedback(cand.id, true)}>
                       Confirm Root Cause
                     </button>
                   </div>
@@ -296,6 +458,40 @@ export default function App() {
                   </div>
                   <div style={{ marginTop: 6, color: "#fff" }}>{highlightedEvent.raw_line}</div>
                 </div>
+              </div>
+            )}
+
+            {codeContext.length > 0 && (
+              <div className="card">
+                <h3>Source Code &amp; Git Commit Context</h3>
+                {codeContext.map((ctx) => (
+                  <div key={ctx.file_ref} style={{ marginBottom: 14 }}>
+                    <div className="row" style={{ justifyContent: "space-between" }}>
+                      <span className="mono">
+                        <strong>{ctx.resolved_path}</strong> (line {ctx.target_line})
+                      </span>
+                      <span className="badge badge-info">{ctx.service}</span>
+                    </div>
+                    <div className="code-block">
+                      {ctx.snippet.map((ln) => (
+                        <div key={ln.line_number} className={`code-line ${ln.is_target ? "target" : ""}`}>
+                          <span className="code-ln">{ln.line_number}</span>
+                          <span>{ln.content}</span>
+                        </div>
+                      ))}
+                    </div>
+                    {ctx.recent_commits?.length > 0 && (
+                      <div style={{ marginTop: 8, fontSize: 12, color: "var(--muted)" }}>
+                        Recent Git commits:{" "}
+                        {ctx.recent_commits.map((c, i) => (
+                          <span key={i} className="mono" style={{ marginRight: 10 }}>
+                            [{c}]
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
 
@@ -371,58 +567,214 @@ export default function App() {
 
         {tab === "graph" && (
           <div className="card">
-            <h2>Service Dependency Graph</h2>
+            <h2>Directed Service Dependency Graph</h2>
             <p style={{ color: "var(--muted)", fontSize: 13 }}>
-              Arrows point from caller to upstream dependency. Highlighted nodes belong to the currently selected incident.
+              Edges point from caller to upstream dependency. Red highlights indicate the selected incident&apos;s primary root-cause service and propagation path.
             </p>
-            <svg width="100%" height="260" viewBox="0 0 760 240" style={{ background: "#080c18", borderRadius: 10 }}>
-              {(workspace?.services || []).map((svc, idx) => {
-                const x = 110 + idx * 180;
-                const y = 120;
-                const isPrimary = selectedIncident?.primary_service === svc.service_name;
+            <svg width="100%" height="280" viewBox="0 0 820 260" style={{ background: "#080c18", borderRadius: 10 }}>
+              <defs>
+                <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
+                  <path d="M0,0 L0,6 L9,3 z" fill="#4f8cff" />
+                </marker>
+                <marker id="arrow-hot" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
+                  <path d="M0,0 L0,6 L9,3 z" fill="#ff5d6c" />
+                </marker>
+              </defs>
+              {graph.edges.map((edge, idx) => {
+                const src = graph.positions[edge.from];
+                const dst = graph.positions[edge.to];
+                const isHot = incidentServices.has(edge.from) && incidentServices.has(edge.to);
                 return (
-                  <g key={svc.service_name}>
+                  <line
+                    key={idx}
+                    x1={src.x + 68}
+                    y1={src.y}
+                    x2={dst.x - 72}
+                    y2={dst.y}
+                    stroke={isHot ? "#ff5d6c" : "#4f8cff"}
+                    strokeWidth={isHot ? "2.5" : "1.5"}
+                    markerEnd={isHot ? "url(#arrow-hot)" : "url(#arrow)"}
+                  />
+                );
+              })}
+              {graph.nodes.map((node) => {
+                const isPrimary = selectedIncident?.primary_service === node.name;
+                const inIncident = incidentServices.has(node.name);
+                return (
+                  <g key={node.name}>
                     <rect
-                      x={x - 70}
-                      y={y - 24}
-                      width="140"
-                      height="48"
+                      x={node.x - 68}
+                      y={node.y - 22}
+                      width="136"
+                      height="44"
                       rx="10"
-                      fill={isPrimary ? "rgba(255, 93, 108, 0.25)" : "#1a2340"}
-                      stroke={isPrimary ? "#ff5d6c" : "#4f8cff"}
+                      fill={
+                        isPrimary
+                          ? "rgba(255, 93, 108, 0.28)"
+                          : inIncident
+                          ? "rgba(245, 183, 71, 0.18)"
+                          : "#1a2340"
+                      }
+                      stroke={isPrimary ? "#ff5d6c" : inIncident ? "#f5b747" : "#4f8cff"}
                       strokeWidth="2"
                     />
-                    <text x={x} y={y + 5} textAnchor="middle" fill="#fff" fontSize="13" fontWeight="600">
-                      {svc.service_name}
+                    <text x={node.x} y={node.y + 5} textAnchor="middle" fill="#fff" fontSize="12.5" fontWeight="600">
+                      {node.name}
                     </text>
                   </g>
                 );
               })}
             </svg>
-            <div style={{ marginTop: 12 }}>
-              {(workspace?.services || []).map((s) => (
-                <div key={s.service_name} className="mono" style={{ marginBottom: 4 }}>
-                  {s.service_name} &rarr; [{(s.depends_on || []).join(", ") || "none"}]
-                </div>
-              ))}
+          </div>
+        )}
+
+        {tab === "eval" && (
+          <div className="card">
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <div>
+                <h2 style={{ margin: 0 }}>Controlled Evaluation Benchmark (25 Scenarios)</h2>
+                <p style={{ color: "var(--muted)", marginTop: 6 }}>
+                  Measures parsing accuracy, root-cause Top-1/Top-3 accuracy, anomaly precision/recall, and event-ID explainability coverage.
+                </p>
+              </div>
+              <button className="btn" onClick={handleRunEval} disabled={runningEval}>
+                {runningEval ? "Running..." : "Run Benchmark"}
+              </button>
             </div>
+            {evalMetrics && (
+              <div className="kpi-grid">
+                <div className="kpi-card">
+                  <div className="kpi-label">Root-Cause Top-1</div>
+                  <div className="kpi-value">{(evalMetrics.root_cause_top1_accuracy * 100).toFixed(1)}%</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Root-Cause Top-3</div>
+                  <div className="kpi-value">{(evalMetrics.root_cause_top3_accuracy * 100).toFixed(1)}%</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Parsing Accuracy</div>
+                  <div className="kpi-value">{(evalMetrics.parsing_accuracy * 100).toFixed(1)}%</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Explainability Coverage</div>
+                  <div className="kpi-value">{(evalMetrics.explainability_coverage * 100).toFixed(1)}%</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Anomaly Precision / Recall</div>
+                  <div className="kpi-value">
+                    {(evalMetrics.anomaly_precision * 100).toFixed(0)}% / {(evalMetrics.anomaly_recall * 100).toFixed(0)}%
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Processing Time</div>
+                  <div className="kpi-value">{evalMetrics.processing_time_ms} ms</div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         {tab === "settings" && (
-          <div className="card">
-            <h2>Workspace Settings</h2>
-            <p style={{ color: "var(--muted)" }}>
-              Workspace: <strong>{workspace?.name || "Default Workspace"}</strong>
-            </p>
-            <h4>Configured Service Dependencies</h4>
-            {(workspace?.services || []).map((s) => (
-              <div key={s.service_name} className="evidence-box">
-                <strong className="mono">{s.service_name}</strong> depends on{" "}
-                <span className="mono">{(s.depends_on || []).join(", ") || "none"}</span>
+          <>
+            {settingsMsg && (
+              <div className="card" style={{ borderColor: "var(--ok)", color: "var(--ok)" }}>
+                {settingsMsg}
               </div>
-            ))}
-          </div>
+            )}
+            <div className="card">
+              <h2>Service Dependency Configuration</h2>
+              <form onSubmit={handleAddService} className="row" style={{ marginBottom: 14 }}>
+                <input
+                  type="text"
+                  placeholder="Service name (e.g. cart-service)"
+                  value={newSvcName}
+                  onChange={(e) => setNewSvcName(e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="Depends on (comma-separated)"
+                  value={newSvcDeps}
+                  onChange={(e) => setNewSvcDeps(e.target.value)}
+                />
+                <button className="btn" type="submit">
+                  Add / Update Service
+                </button>
+              </form>
+              {(workspace?.services || []).map((s) => (
+                <div key={s.service_name} className="evidence-box">
+                  <strong className="mono">{s.service_name}</strong> depends on{" "}
+                  <span className="mono">{(s.depends_on || []).join(", ") || "none"}</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="card">
+              <h2>Workspace API Tokens (V2/V3 Ingestion)</h2>
+              <form onSubmit={handleCreateToken} className="row" style={{ marginBottom: 12 }}>
+                <input
+                  type="text"
+                  placeholder="Token label (e.g. java-prod-sdk)"
+                  value={newTokenName}
+                  onChange={(e) => setNewTokenName(e.target.value)}
+                />
+                <button className="btn" type="submit">
+                  Generate API Token
+                </button>
+              </form>
+              {createdTokenSecret && (
+                <div className="warn-box" style={{ marginBottom: 12 }}>
+                  Copy this token now (shown once): <code className="mono">{createdTokenSecret}</code>
+                </div>
+              )}
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Prefix</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tokens.map((t) => (
+                    <tr key={t.id}>
+                      <td>{t.name}</td>
+                      <td className="mono">{t.token_prefix}...</td>
+                      <td>
+                        <span className={`badge ${t.is_active ? "badge-ok" : "badge-error"}`}>
+                          {t.is_active ? "Active" : "Revoked"}
+                        </span>
+                      </td>
+                      <td>
+                        {t.is_active && (
+                          <button className="btn btn-danger" onClick={() => handleRevokeToken(t.id)}>
+                            Revoke
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="card">
+              <h2>Log Retention &amp; Privacy Controls</h2>
+              <div className="row">
+                <label>Purge logs older than (days):</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="3650"
+                  value={retentionDays}
+                  onChange={(e) => setRetentionDays(Number(e.target.value))}
+                />
+                <button className="btn btn-danger" onClick={handlePurgeLogs}>
+                  Purge Expired Logs
+                </button>
+              </div>
+            </div>
+          </>
         )}
       </main>
     </div>

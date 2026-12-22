@@ -143,6 +143,19 @@ class AnalysisReport(Base):
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     recommendations_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     cited_event_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    mode: Mapped[str] = mapped_column(String(40), default="deterministic")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class ApiToken(Base):
+    __tablename__ = "api_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    token_prefix: Mapped[str] = mapped_column(String(20), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 

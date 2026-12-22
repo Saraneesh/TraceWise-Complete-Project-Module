@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from ..analysis.code_context import resolve_code_context
 from ..database import get_db
 from ..models import (
     AnalysisReport,
@@ -16,6 +17,8 @@ from ..models import (
 )
 from ..schemas import (
     AnalysisReportOut,
+    CodeContextItemOut,
+    CodeLineOut,
     FeedbackIn,
     FeedbackOut,
     IncidentDetailOut,
@@ -89,6 +92,7 @@ def get_incident_details(incident_id: int, db: Session = Depends(get_db)) -> Inc
             summary=report.summary,
             recommendations=report.recommendations_json or [],
             cited_event_ids=report.cited_event_ids or [],
+            mode=getattr(report, "mode", "deterministic") or "deterministic",
         )
         if report
         else None,
@@ -185,3 +189,51 @@ def submit_feedback(
     db.commit()
     db.refresh(fb)
     return fb
+
+
+@router.get("/{incident_id}/code-context", response_model=list[CodeContextItemOut])
+def get_incident_code_context(
+    incident_id: int,
+    db: Session = Depends(get_db),
+) -> list[CodeContextItemOut]:
+    """Resolve source-code snippets and recent git commits for referenced file:line pairs."""
+    inc = db.query(Incident).filter(Incident.id == incident_id).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    rows = (
+        db.query(LogEvent)
+        .join(IncidentEvent, IncidentEvent.event_id == LogEvent.id)
+        .filter(IncidentEvent.incident_id == incident_id, LogEvent.file_ref.isnot(None))
+        .order_by(LogEvent.line_number.asc())
+        .all()
+    )
+
+    items: list[CodeContextItemOut] = []
+    seen_refs: set[str] = set()
+    for ev in rows:
+        if not ev.file_ref or ev.file_ref in seen_refs:
+            continue
+        ctx = resolve_code_context(ev.file_ref)
+        if ctx is None:
+            continue
+        seen_refs.add(ev.file_ref)
+        items.append(
+            CodeContextItemOut(
+                event_id=ev.id,
+                service=ev.service_name,
+                file_ref=ctx.file_ref,
+                resolved_path=ctx.resolved_path,
+                target_line=ctx.target_line,
+                snippet=[
+                    CodeLineOut(
+                        line_number=ln.line_number,
+                        content=ln.content,
+                        is_target=ln.is_target,
+                    )
+                    for ln in ctx.snippet
+                ],
+                recent_commits=ctx.recent_commits,
+            )
+        )
+    return items

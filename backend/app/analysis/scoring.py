@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from ..models import LogEvent
 from .correlation import find_upstream_services
+
+if TYPE_CHECKING:
+    from ..models import LogEvent
 
 # Illustrative weights from TraceWise spec (Section 8, Stage C)
 WEIGHT_TRACE_LINKAGE = 0.30

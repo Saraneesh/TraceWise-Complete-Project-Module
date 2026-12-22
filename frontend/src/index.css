@@ -24,7 +24,7 @@ body {
 
 .layout {
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: 250px 1fr;
   min-height: 100vh;
 }
 
@@ -40,12 +40,18 @@ body {
 .brand {
   font-size: 20px;
   font-weight: 700;
-  margin-bottom: 16px;
+  margin-bottom: 4px;
   color: #fff;
 }
 
 .brand span {
   color: var(--accent);
+}
+
+.brand-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 14px;
 }
 
 .nav-btn {
@@ -60,15 +66,20 @@ body {
 }
 
 .nav-btn.active,
-.nav-btn:hover {
+.nav-btn:hover:not(:disabled) {
   background: var(--panel-2);
   color: #fff;
   border-color: var(--border);
 }
 
+.nav-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .main {
   padding: 24px 32px;
-  max-width: 1200px;
+  max-width: 1220px;
 }
 
 .card {
@@ -86,6 +97,43 @@ body {
   flex-wrap: wrap;
 }
 
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.kpi-card {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+}
+
+.kpi-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kpi-value {
+  font-size: 24px;
+  font-weight: 700;
+  margin-top: 4px;
+  color: #fff;
+}
+
+input[type="text"],
+input[type="number"],
+select {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
 .btn {
   background: var(--accent);
   color: #fff;
@@ -94,6 +142,7 @@ body {
   padding: 9px 16px;
   cursor: pointer;
   font-weight: 600;
+  font-size: 13px;
 }
 
 .btn:disabled {
@@ -104,6 +153,12 @@ body {
 .btn-secondary {
   background: var(--panel-2);
   border: 1px solid var(--border);
+}
+
+.btn-danger {
+  background: rgba(255, 93, 108, 0.2);
+  border: 1px solid rgba(255, 93, 108, 0.45);
+  color: var(--error);
 }
 
 .badge {
@@ -172,4 +227,32 @@ tr.clickable:hover {
   border-radius: 8px;
   color: var(--warn);
   font-size: 13px;
+}
+
+.code-block {
+  background: #080c18;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.code-line {
+  display: flex;
+  gap: 12px;
+  padding: 3px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  white-space: pre;
+}
+
+.code-line.target {
+  background: rgba(255, 93, 108, 0.22);
+  border-left: 3px solid var(--error);
+}
+
+.code-ln {
+  color: var(--muted);
+  min-width: 28px;
+  user-select: none;
 }

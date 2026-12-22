@@ -108,6 +108,7 @@ def run_analysis_pipeline(
                 summary=explanation.summary,
                 recommendations_json=explanation.recommendations,
                 cited_event_ids=explanation.cited_event_ids,
+                mode=explanation.mode,
             )
         )
         created_incidents.append(incident)

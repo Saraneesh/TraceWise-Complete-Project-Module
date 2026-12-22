@@ -1,0 +1,11 @@
+{
+  "scenarios_evaluated": 25,
+  "total_log_lines": 110,
+  "parsing_accuracy": 1.0,
+  "root_cause_top1_accuracy": 1.0,
+  "root_cause_top3_accuracy": 1.0,
+  "anomaly_precision": 1.0,
+  "anomaly_recall": 1.0,
+  "explainability_coverage": 1.0,
+  "processing_time_ms": 18.04
+}

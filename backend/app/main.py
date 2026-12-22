@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .api import routes_events, routes_incidents, routes_uploads, routes_workspaces
+from .api import routes_demo, routes_events, routes_incidents, routes_uploads, routes_workspaces
 from .config import settings
 from .database import init_db
 
@@ -19,7 +19,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="TraceWise — AI Software Bug Root-Cause Assistant",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -41,3 +41,4 @@ app.include_router(routes_uploads.router, prefix=settings.api_prefix)
 app.include_router(routes_incidents.router, prefix=settings.api_prefix)
 app.include_router(routes_events.router, prefix=settings.api_prefix)
 app.include_router(routes_workspaces.router, prefix=settings.api_prefix)
+app.include_router(routes_demo.router, prefix=settings.api_prefix)

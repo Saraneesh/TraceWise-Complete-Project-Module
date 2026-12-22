@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from sqlalchemy.orm import Session
 
 from ..analysis.pipeline import run_analysis_pipeline
@@ -13,6 +13,7 @@ from ..database import get_db
 from ..models import LogEvent, Service, Upload, Workspace
 from ..parser.log_parser import parse_log_lines
 from ..schemas import UploadResponse
+from ..security import rate_limit_ingestion, verify_workspace_token
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
 
@@ -45,12 +46,16 @@ def _ensure_default_workspace(db: Session, workspace_id: int) -> Workspace:
 
 @router.post("", response_model=UploadResponse, status_code=201)
 async def upload_log_file(
+    request: Request,
     file: UploadFile = File(...),
     workspace_id: int = Form(1),
+    authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> UploadResponse:
     """Upload a .log/.txt/.json file, safely parse & redact it, and run root-cause analysis."""
+    rate_limit_ingestion(request)
     _ensure_default_workspace(db, workspace_id)
+    verify_workspace_token(workspace_id, authorization, db)
 
     orig_name = Path(file.filename or "upload.log").name
     ext = Path(orig_name).suffix.lower()

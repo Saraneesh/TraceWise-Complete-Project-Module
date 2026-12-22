@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, Request
 from sqlalchemy.orm import Session
 
 from ..analysis.pipeline import run_analysis_pipeline
@@ -12,6 +12,7 @@ from ..models import LogEvent, Service
 from ..parser.normalizer import normalize_message
 from ..parser.redactor import redact_secrets
 from ..schemas import StructuredEventIn
+from ..security import rate_limit_ingestion, verify_workspace_token
 from .routes_uploads import _ensure_default_workspace
 
 router = APIRouter(prefix="/events", tags=["events"])
@@ -19,16 +20,20 @@ router = APIRouter(prefix="/events", tags=["events"])
 
 @router.post("", status_code=201)
 def ingest_structured_events(
+    request: Request,
     payload: StructuredEventIn | list[StructuredEventIn],
+    authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> dict:
     """Ingest one or more structured events directly from an application SDK or log agent."""
+    rate_limit_ingestion(request)
     items = payload if isinstance(payload, list) else [payload]
     if not items:
         return {"ingested": 0, "incidents_created": 0, "incident_ids": []}
 
     ws_id = items[0].workspace_id
     _ensure_default_workspace(db, ws_id)
+    verify_workspace_token(ws_id, authorization, db)
 
     service_cache = {
         s.service_name: s.id

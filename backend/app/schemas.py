@@ -80,6 +80,7 @@ class AnalysisReportOut(BaseModel):
     summary: str
     recommendations: list[str]
     cited_event_ids: list[int]
+    mode: str = "deterministic"
 
 
 class IncidentDetailOut(IncidentSummaryOut):
@@ -123,3 +124,40 @@ class WorkspaceOut(BaseModel):
     name: str
     description: str
     services: list[ServiceDependencyIn] = Field(default_factory=list)
+
+
+class CodeLineOut(BaseModel):
+    line_number: int
+    content: str
+    is_target: bool
+
+
+class CodeContextItemOut(BaseModel):
+    event_id: int
+    service: str
+    file_ref: str
+    resolved_path: str
+    target_line: int
+    snippet: list[CodeLineOut]
+    recent_commits: list[str]
+
+
+class ApiTokenIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class ApiTokenOut(BaseModel):
+    id: int
+    name: str
+    token_prefix: str
+    is_active: bool
+    created_at: datetime
+    raw_token: str | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class RetentionPurgeOut(BaseModel):
+    deleted_events: int
+    deleted_uploads: int
+    retention_days: int
