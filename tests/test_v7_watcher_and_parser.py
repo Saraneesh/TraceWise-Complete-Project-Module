@@ -66,6 +66,12 @@ def test_live_project_watcher_and_code_aware_fix(tmp_path: Path):
         assert len(incs) == 1
         inc_id = incs[0]["id"]
 
+        # Rescanning unchanged file must not create duplicate incidents
+        rescan = client.post("/api/v1/workspaces/1/watcher/scan").json()
+        assert rescan["new_events"] == 0
+        assert rescan["incidents_created"] == 0
+        assert len(client.get("/api/v1/incidents?workspace_id=1").json()) == 1
+
         ctx = client.get(f"/api/v1/incidents/{inc_id}/code-context").json()
         assert len(ctx) == 1
         assert ctx[0]["resolved_path"] == "billing.py"

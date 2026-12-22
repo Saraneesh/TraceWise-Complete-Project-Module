@@ -443,12 +443,13 @@ def scan_project_watcher_now(workspace_id: int, db: Session = Depends(get_db)) -
     }
 
 
-@router.delete("/{workspace_id}/watcher", status_code=204)
-def stop_project_watcher(workspace_id: int, db: Session = Depends(get_db)) -> None:
+@router.delete("/{workspace_id}/watcher")
+def stop_project_watcher(workspace_id: int, db: Session = Depends(get_db)) -> dict:
     watch = db.query(WatchedProject).filter(WatchedProject.workspace_id == workspace_id).first()
     if watch:
         watch.is_active = False
         db.commit()
+    return {"status": "paused"}
 
 
 @router.get("/{workspace_id}/ai-config", response_model=AiConfigOut)
