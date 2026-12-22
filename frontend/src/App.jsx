@@ -253,6 +253,16 @@ export default function App() {
   const [newHookUrl, setNewHookUrl] = useState("http://mock-slack.local/webhook");
   const [retentionDays, setRetentionDays] = useState(30);
 
+  // Real Project Watcher & AI Engine Config
+  const [watcherInfo, setWatcherInfo] = useState(null);
+  const [showWatchForm, setShowWatchForm] = useState(false);
+  const [watchProjectPath, setWatchProjectPath] = useState("");
+  const [watchLogPath, setWatchLogPath] = useState("");
+  const [aiConfig, setAiConfig] = useState({ configured: false, base_url: "", model: "" });
+  const [aiApiKeyInput, setAiApiKeyInput] = useState("");
+  const [aiBaseUrlInput, setAiBaseUrlInput] = useState("https://generativelanguage.googleapis.com/v1beta/openai");
+  const [aiModelInput, setAiModelInput] = useState("gemini-2.0-flash");
+
   function showToast(msg) {
     setToast(msg);
   }
@@ -290,7 +300,7 @@ export default function App() {
   }
 
   async function loadWorkspaceData(wsId, autoOpenLatest = false) {
-    const [wsRes, incRes, tokRes, hookRes, alertRes, anaRes, evRes] = await Promise.all([
+    const [wsRes, incRes, tokRes, hookRes, alertRes, anaRes, evRes, watchRes, aiRes] = await Promise.all([
       fetch(`${API_BASE}/workspaces/${wsId}`),
       fetch(`${API_BASE}/incidents?workspace_id=${wsId}`),
       fetch(`${API_BASE}/workspaces/${wsId}/tokens`),
@@ -298,6 +308,8 @@ export default function App() {
       fetch(`${API_BASE}/workspaces/${wsId}/alerts`),
       fetch(`${API_BASE}/workspaces/${wsId}/analytics`),
       fetch(`${API_BASE}/workspaces/${wsId}/events?limit=200`),
+      fetch(`${API_BASE}/workspaces/${wsId}/watcher`),
+      fetch(`${API_BASE}/workspaces/${wsId}/ai-config`),
     ]);
     if (wsRes.ok) setWorkspace(await wsRes.json());
     if (tokRes.ok) setTokens(await tokRes.json());
@@ -305,6 +317,18 @@ export default function App() {
     if (alertRes.ok) setAlerts(await alertRes.json());
     if (anaRes.ok) setAnalytics(await anaRes.json());
     if (evRes.ok) setExplorerEvents(await evRes.json());
+    if (watchRes.ok) {
+      const w = await watchRes.json();
+      setWatcherInfo(w);
+      if (w.project_path && !watchProjectPath) setWatchProjectPath(w.project_path);
+      if (w.log_file_path && !watchLogPath) setWatchLogPath(w.log_file_path);
+    }
+    if (aiRes.ok) {
+      const ac = await aiRes.json();
+      setAiConfig(ac);
+      if (ac.base_url) setAiBaseUrlInput(ac.base_url);
+      if (ac.model) setAiModelInput(ac.model);
+    }
     if (incRes.ok) {
       const list = await incRes.json();
       setIncidents(list);
@@ -642,6 +666,62 @@ export default function App() {
     }
   }
 
+  async function handleSaveWatcher(e) {
+    e?.preventDefault();
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/watcher`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project_path: watchProjectPath.trim(),
+        log_file_path: watchLogPath.trim(),
+        is_active: true,
+      }),
+    });
+    if (res.ok) {
+      const w = await res.json();
+      setWatcherInfo(w);
+      setShowWatchForm(false);
+      await loadWorkspaceData(activeWsId, true);
+      showToast(w.last_error ? `Watcher warning: ${w.last_error}` : "Live project watcher active!");
+    }
+  }
+
+  async function handleScanWatcherNow() {
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/watcher/scan`, { method: "POST" });
+    if (res.ok) {
+      const d = await res.json();
+      await loadWorkspaceData(activeWsId, d.incidents_created > 0);
+      showToast(`Scanned logs: ${d.new_events} new event(s), ${d.incidents_created} incident(s)`);
+    }
+  }
+
+  async function handleStopWatcher() {
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/watcher`, { method: "DELETE" });
+    if (res.ok) {
+      await loadWorkspaceData(activeWsId, false);
+      showToast("Live project watcher paused");
+    }
+  }
+
+  async function handleSaveAiConfig(e) {
+    e.preventDefault();
+    const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/ai-config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_key: aiApiKeyInput,
+        base_url: aiBaseUrlInput,
+        model: aiModelInput,
+      }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      setAiConfig(d);
+      setAiApiKeyInput("");
+      showToast(d.configured ? `Connected LLM (${d.model})` : "Switched to offline code-aware mode");
+    }
+  }
+
   const topCandidate = selectedIncident?.candidates?.[0] || null;
   const highlightedEvent = timeline.find((e) => e.id === highlightedEventId);
   const incidentServices = new Set(timeline.map((e) => e.service_name));
@@ -754,6 +834,86 @@ export default function App() {
         <main className="main">
           {view === "assistant" && (
             <>
+              {/* Live Real-Project Watcher Bar */}
+              <div className="ai-card" style={{ padding: "14px 18px", marginBottom: 14 }}>
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <div className="row">
+                    <span className={`dot ${watcherInfo?.is_active && (watcherInfo?.project_path || watcherInfo?.log_file_path) ? "dot-live" : "dot-off"}`} />
+                    <div>
+                      <strong style={{ fontSize: 13.5 }}>
+                        {watcherInfo?.is_active && (watcherInfo?.project_path || watcherInfo?.log_file_path)
+                          ? `Watching Project: ${watcherInfo.log_file_path || watcherInfo.project_path}`
+                          : "Connect Your Real Project Folder"}
+                      </strong>
+                      <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                        {watcherInfo?.is_active && (watcherInfo?.project_path || watcherInfo?.log_file_path)
+                          ? `Auto-tailing live errors (${watcherInfo.events_ingested} ingested) · ${watcherInfo.last_error || "Healthy"}`
+                          : "Point TraceWise at your local VS Code / IntelliJ folder to auto-catch terminal errors & inspect your real source code."}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="row">
+                    {watcherInfo?.is_active && (watcherInfo?.project_path || watcherInfo?.log_file_path) && (
+                      <>
+                        <button className="btn btn-secondary" style={{ padding: "6px 11px", fontSize: 12 }} onClick={handleScanWatcherNow}>
+                          Scan Now
+                        </button>
+                        <button className="btn btn-ghost" style={{ padding: "6px 11px", fontSize: 12 }} onClick={handleStopWatcher}>
+                          Pause
+                        </button>
+                      </>
+                    )}
+                    <button className="btn btn-secondary" style={{ padding: "6px 11px", fontSize: 12 }} onClick={() => setShowWatchForm(!showWatchForm)}>
+                      {showWatchForm ? "Close" : watcherInfo?.project_path ? "Change Path" : "Connect Folder"}
+                    </button>
+                  </div>
+                </div>
+
+                {showWatchForm && (
+                  <form onSubmit={handleSaveWatcher} style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+                    <div className="grid-2">
+                      <div>
+                        <label style={{ fontSize: 11.5, color: "var(--muted)", display: "block", marginBottom: 4 }}>
+                          Local Project Folder (for real source-code fixes)
+                        </label>
+                        <input
+                          type="text"
+                          style={{ width: "100%" }}
+                          placeholder="e.g. C:\\Users\\saran\\my-java-or-python-app"
+                          value={watchProjectPath}
+                          onChange={(e) => setWatchProjectPath(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 11.5, color: "var(--muted)", display: "block", marginBottom: 4 }}>
+                          Log File Path (optional — auto-detects *.log if blank)
+                        </label>
+                        <input
+                          type="text"
+                          style={{ width: "100%" }}
+                          placeholder="e.g. C:\\Users\\saran\\my-app\\app.log"
+                          value={watchLogPath}
+                          onChange={(e) => setWatchLogPath(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    {watcherInfo?.discovered_logs?.length > 0 && (
+                      <div className="row" style={{ marginTop: 8 }}>
+                        <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Detected logs:</span>
+                        {watcherInfo.discovered_logs.map((lp) => (
+                          <button type="button" key={lp} className="chip" onClick={() => setWatchLogPath(lp)}>
+                            {lp}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="row" style={{ marginTop: 10 }}>
+                      <button className="btn" type="submit">Start Live Watch</button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
               {/* Unified AI Log Drop / Paste Box */}
               <form
                 className={`ai-prompt-box ${dragging ? "dragging" : ""}`}
@@ -1291,6 +1451,76 @@ export default function App() {
 
               {settingsTab === "accuracy" && (
                 <>
+                  <div className="ai-card">
+                    <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
+                      <div>
+                        <h2 style={{ margin: 0 }}>AI Model Connection (Optional LLM)</h2>
+                        <p style={{ color: "var(--muted)", margin: "4px 0 0", fontSize: 13 }}>
+                          Connect Google Gemini, OpenAI, or local Ollama for deep generative fixes. Works offline too via AST/code-line analysis.
+                        </p>
+                      </div>
+                      <span className={`badge ${aiConfig.configured ? "badge-ok" : "badge-info"}`}>
+                        {aiConfig.configured ? `Connected (${aiConfig.model})` : "Offline Code-Aware Mode"}
+                      </span>
+                    </div>
+                    <div className="row" style={{ marginBottom: 10 }}>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => {
+                          setAiBaseUrlInput("https://generativelanguage.googleapis.com/v1beta/openai");
+                          setAiModelInput("gemini-2.0-flash");
+                        }}
+                      >
+                        Preset: Google Gemini
+                      </button>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => {
+                          setAiBaseUrlInput("https://api.openai.com/v1");
+                          setAiModelInput("gpt-4o-mini");
+                        }}
+                      >
+                        Preset: OpenAI
+                      </button>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => {
+                          setAiBaseUrlInput("http://localhost:11434/v1");
+                          setAiModelInput("qwen2.5-coder:7b");
+                          setAiApiKeyInput("ollama");
+                        }}
+                      >
+                        Preset: Local Ollama
+                      </button>
+                    </div>
+                    <form onSubmit={handleSaveAiConfig} className="row">
+                      <input
+                        type="password"
+                        placeholder="API Key (leave blank to use offline mode)"
+                        style={{ flex: 1, minWidth: 200 }}
+                        value={aiApiKeyInput}
+                        onChange={(e) => setAiApiKeyInput(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        placeholder="Base URL"
+                        style={{ flex: 1, minWidth: 220 }}
+                        value={aiBaseUrlInput}
+                        onChange={(e) => setAiBaseUrlInput(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        placeholder="Model"
+                        value={aiModelInput}
+                        onChange={(e) => setAiModelInput(e.target.value)}
+                      />
+                      <button className="btn" type="submit">Save AI Config</button>
+                    </form>
+                  </div>
+
                   <div className="ai-card">
                     <div className="row" style={{ justifyContent: "space-between", marginBottom: 14 }}>
                       <div>

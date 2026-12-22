@@ -195,3 +195,17 @@ class Feedback(Base):
     confirmed_cause: Mapped[bool] = mapped_column(Boolean, default=False)
     comment: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class WatchedProject(Base):
+    __tablename__ = "watched_projects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"), nullable=False, unique=True, index=True)
+    project_path: Mapped[str] = mapped_column(String(500), default="")
+    log_file_path: Mapped[str] = mapped_column(String(500), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    file_offsets: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+    events_ingested: Mapped[int] = mapped_column(Integer, default=0)
+    last_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")

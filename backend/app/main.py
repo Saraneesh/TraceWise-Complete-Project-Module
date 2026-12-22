@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,6 +18,7 @@ from .api import (
 )
 from .config import settings
 from .database import SessionLocal, init_db
+from .watcher_manager import background_watch_loop
 
 
 @asynccontextmanager
@@ -27,12 +29,18 @@ async def lifespan(_: FastAPI):
         routes_uploads._ensure_default_workspace(db, 1)
     finally:
         db.close()
-    yield
+    stop_event = asyncio.Event()
+    watcher_task = asyncio.create_task(background_watch_loop(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        await watcher_task
 
 
 app = FastAPI(
     title="TraceWise — AI Software Bug Root-Cause Assistant",
-    version="5.0.0",
+    version="7.0.0",
     lifespan=lifespan,
 )
 

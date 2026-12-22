@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..analysis.calibration import calibrate_workspace_weights
 from ..analysis.scoring import DEFAULT_WEIGHTS
+from ..config import settings
 from ..database import get_db
 from ..events_bus import incident_bus
 from ..models import (
@@ -20,10 +21,13 @@ from ..models import (
     Service,
     Upload,
     User,
+    WatchedProject,
     WebhookConfig,
     Workspace,
 )
 from ..schemas import (
+    AiConfigIn,
+    AiConfigOut,
     AlertDeliveryOut,
     ApiTokenIn,
     ApiTokenOut,
@@ -34,6 +38,8 @@ from ..schemas import (
     ServiceDependencyIn,
     ServiceStatOut,
     TimelineBucketOut,
+    WatchedProjectIn,
+    WatchedProjectOut,
     WebhookConfigIn,
     WebhookConfigOut,
     WorkspaceAnalyticsOut,
@@ -42,6 +48,7 @@ from ..schemas import (
     WorkspaceSummaryOut,
 )
 from ..security import generate_api_token, get_current_user_optional
+from ..watcher_manager import discover_log_files, scan_watched_project
 from .routes_uploads import _ensure_default_workspace
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -365,3 +372,101 @@ def export_workspace_json(workspace_id: int, db: Session = Depends(get_db)) -> d
         "analytics": analytics.model_dump(),
         "incidents": [IncidentSummaryOut.model_validate(i).model_dump() for i in incidents],
     }
+
+
+def _to_watch_out(workspace_id: int, watch: WatchedProject | None) -> WatchedProjectOut:
+    if not watch:
+        return WatchedProjectOut(
+            workspace_id=workspace_id,
+            project_path="",
+            log_file_path="",
+            is_active=False,
+            discovered_logs=[],
+        )
+    return WatchedProjectOut(
+        workspace_id=workspace_id,
+        project_path=watch.project_path,
+        log_file_path=watch.log_file_path,
+        is_active=watch.is_active,
+        discovered_logs=discover_log_files(watch.project_path),
+        events_ingested=watch.events_ingested or 0,
+        last_scan_at=watch.last_scan_at,
+        last_error=watch.last_error or "",
+    )
+
+
+@router.get("/{workspace_id}/watcher", response_model=WatchedProjectOut)
+def get_project_watcher(workspace_id: int, db: Session = Depends(get_db)) -> WatchedProjectOut:
+    _ensure_default_workspace(db, workspace_id)
+    watch = db.query(WatchedProject).filter(WatchedProject.workspace_id == workspace_id).first()
+    return _to_watch_out(workspace_id, watch)
+
+
+@router.post("/{workspace_id}/watcher", response_model=WatchedProjectOut)
+def configure_project_watcher(
+    workspace_id: int,
+    payload: WatchedProjectIn,
+    db: Session = Depends(get_db),
+) -> WatchedProjectOut:
+    """Connect a local project folder and/or log file for live automatic bug detection."""
+    _ensure_default_workspace(db, workspace_id)
+    watch = db.query(WatchedProject).filter(WatchedProject.workspace_id == workspace_id).first()
+    if not watch:
+        watch = WatchedProject(workspace_id=workspace_id)
+        db.add(watch)
+
+    watch.project_path = payload.project_path.strip()
+    watch.log_file_path = payload.log_file_path.strip()
+    watch.is_active = payload.is_active
+    watch.last_error = ""
+    db.commit()
+    db.refresh(watch)
+
+    if watch.is_active and (watch.project_path or watch.log_file_path):
+        scan_watched_project(db, watch)
+        db.refresh(watch)
+    return _to_watch_out(workspace_id, watch)
+
+
+@router.post("/{workspace_id}/watcher/scan")
+def scan_project_watcher_now(workspace_id: int, db: Session = Depends(get_db)) -> dict:
+    """Immediately scan configured project logs for new errors."""
+    _ensure_default_workspace(db, workspace_id)
+    watch = db.query(WatchedProject).filter(WatchedProject.workspace_id == workspace_id).first()
+    if not watch:
+        raise HTTPException(status_code=404, detail="No project watcher configured")
+    new_events, incidents_created = scan_watched_project(db, watch)
+    return {
+        "new_events": new_events,
+        "incidents_created": incidents_created,
+        "last_error": watch.last_error,
+    }
+
+
+@router.delete("/{workspace_id}/watcher", status_code=204)
+def stop_project_watcher(workspace_id: int, db: Session = Depends(get_db)) -> None:
+    watch = db.query(WatchedProject).filter(WatchedProject.workspace_id == workspace_id).first()
+    if watch:
+        watch.is_active = False
+        db.commit()
+
+
+@router.get("/{workspace_id}/ai-config", response_model=AiConfigOut)
+def get_ai_config(workspace_id: int) -> AiConfigOut:
+    return AiConfigOut(
+        configured=bool(settings.openai_api_key),
+        base_url=settings.openai_base_url,
+        model=settings.openai_model,
+    )
+
+
+@router.post("/{workspace_id}/ai-config", response_model=AiConfigOut)
+def update_ai_config(workspace_id: int, payload: AiConfigIn) -> AiConfigOut:
+    """Configure runtime AI LLM endpoint (Gemini, OpenAI, or local Ollama) for this session."""
+    if payload.api_key.strip():
+        settings.openai_api_key = payload.api_key.strip()
+    elif payload.api_key == "":
+        settings.openai_api_key = None
+    settings.openai_base_url = payload.base_url.strip() or settings.openai_base_url
+    settings.openai_model = payload.model.strip() or settings.openai_model
+    return get_ai_config(workspace_id)

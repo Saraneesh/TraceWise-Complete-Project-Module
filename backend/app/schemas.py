@@ -291,3 +291,32 @@ class IncidentAskOut(BaseModel):
     cited_event_ids: list[int]
     suggested_followups: list[str]
     mode: str = "grounded_assistant"
+
+
+class WatchedProjectIn(BaseModel):
+    project_path: str = ""
+    log_file_path: str = ""
+    is_active: bool = True
+
+
+class WatchedProjectOut(BaseModel):
+    workspace_id: int
+    project_path: str
+    log_file_path: str
+    is_active: bool
+    discovered_logs: list[str] = Field(default_factory=list)
+    events_ingested: int = 0
+    last_scan_at: datetime | None = None
+    last_error: str = ""
+
+
+class AiConfigIn(BaseModel):
+    api_key: str = ""
+    base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    model: str = "gemini-2.0-flash"
+
+
+class AiConfigOut(BaseModel):
+    configured: bool
+    base_url: str
+    model: str

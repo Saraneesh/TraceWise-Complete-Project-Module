@@ -19,6 +19,7 @@ from ..models import (
     IncidentEvent,
     LogEvent,
     RootCauseCandidate,
+    WatchedProject,
     Workspace,
 )
 from ..schemas import (
@@ -307,6 +308,11 @@ def submit_feedback(
     return fb
 
 
+def _get_workspace_project_root(db: Session, workspace_id: int) -> str | None:
+    watch = db.query(WatchedProject).filter(WatchedProject.workspace_id == workspace_id).first()
+    return watch.project_path if (watch and watch.project_path) else None
+
+
 @router.get("/{incident_id}/code-context", response_model=list[CodeContextItemOut])
 def get_incident_code_context(
     incident_id: int,
@@ -317,6 +323,7 @@ def get_incident_code_context(
     if not inc:
         raise HTTPException(status_code=404, detail="Incident not found")
 
+    project_root = _get_workspace_project_root(db, inc.workspace_id)
     rows = (
         db.query(LogEvent)
         .join(IncidentEvent, IncidentEvent.event_id == LogEvent.id)
@@ -330,7 +337,7 @@ def get_incident_code_context(
     for ev in rows:
         if not ev.file_ref or ev.file_ref in seen_refs:
             continue
-        ctx = resolve_code_context(ev.file_ref)
+        ctx = resolve_code_context(ev.file_ref, project_root=project_root)
         if ctx is None:
             continue
         seen_refs.add(ev.file_ref)
@@ -378,7 +385,15 @@ def get_incident_fix_suggestions(
         .order_by(LogEvent.timestamp.asc(), LogEvent.line_number.asc())
         .all()
     )
-    sug = build_fix_suggestion(top_cand, events)
+    project_root = _get_workspace_project_root(db, inc.workspace_id)
+    code_ctxs = []
+    for ev in events:
+        if ev.file_ref:
+            ctx = resolve_code_context(ev.file_ref, project_root=project_root)
+            if ctx is not None:
+                code_ctxs.append(ctx)
+
+    sug = build_fix_suggestion(top_cand, events, code_contexts=code_ctxs)
     return FixSuggestionOut(
         title=sug.title,
         root_service=sug.root_service,
@@ -416,14 +431,15 @@ def ask_incident_ai(
         .order_by(LogEvent.timestamp.asc(), LogEvent.line_number.asc())
         .all()
     )
+    project_root = _get_workspace_project_root(db, inc.workspace_id)
     code_ctxs = []
     for ev in events:
         if ev.file_ref:
-            ctx = resolve_code_context(ev.file_ref)
+            ctx = resolve_code_context(ev.file_ref, project_root=project_root)
             if ctx is not None:
                 code_ctxs.append(ctx)
                 break
-    fix = build_fix_suggestion(cands[0] if cands else None, events)
+    fix = build_fix_suggestion(cands[0] if cands else None, events, code_contexts=code_ctxs)
     reply = answer_incident_question(payload.question, inc, cands, events, code_ctxs, fix)
     return IncidentAskOut(
         answer=reply.answer,

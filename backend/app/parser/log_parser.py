@@ -21,6 +21,22 @@ _PLAIN_LOG_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Spring Boot / Logback: 2026-12-22 10:30:01.123 ERROR 12345 --- [main] c.e.OrderService : message
+_SPRING_LOG_RE = re.compile(
+    r"^(?P<timestamp>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+"
+    r"(?P<severity>DEBUG|INFO|WARN|ERROR|TRACE)\s+\d+\s+---\s+\[[^\]]+\]\s+"
+    r"(?P<logger>[A-Za-z0-9_.$-]+)\s*:\s*(?P<message>.+)$",
+    re.IGNORECASE,
+)
+
+# Python traceback patterns
+_PY_TRACEBACK_HDR_RE = re.compile(r"^Traceback \(most recent call last\):$")
+_PY_FILE_LINE_RE = re.compile(r'^\s*File "(?P<filepath>[^"]+)", line (?P<lineno>\d+)(?:, in (?P<func>.+))?$')
+_PY_OR_NODE_EXC_RE = re.compile(
+    r"^(?P<exception>[A-Z][A-Za-z0-9_.]*(?:Error|Exception|Warning|Failure|Interrupt)):\s*(?P<msg>.*)$"
+)
+_NODE_STACK_LINE_RE = re.compile(r"^\s*at\s+(?:.+?\s+\()?(?P<filepath>[^():\n]+?\.(?:js|ts|mjs|cjs)):(?P<lineno>\d+)(?::\d+)?\)?$")
+
 # Java stack trace line: Exception in thread "main" java.lang.NullPointerException ...
 _JAVA_EXC_HEADER_RE = re.compile(
     r"^Exception in thread\s+\"[^\"]+\"\s+(?P<exception>[A-Za-z0-9_.$]+)(?::\s*(?P<msg>.*))?$"
@@ -31,7 +47,7 @@ _TRACE_ID_RE = re.compile(r"\b(?:trace_id|request_id|traceId)=([A-Za-z0-9_.-]+)"
 _EXCEPTION_RE = re.compile(
     r"\b([A-Z][A-Za-z0-9_]*(?:Exception|Error|Timeout|Failure))\b"
 )
-_FILE_REF_RE = re.compile(r"\b([A-Za-z0-9_]+\.(?:java|py|js|ts|go):\d+)\b")
+_FILE_REF_RE = re.compile(r"\b([A-Za-z0-9_.-]+\.(?:java|py|js|ts|go):\d+)\b")
 
 _SEVERITY_MAP = {
     "WARNING": "WARN",
@@ -147,6 +163,9 @@ def parse_log_lines(lines: Iterable[str]) -> ParseResult:
     result = ParseResult()
     last_ts: datetime | None = None
     last_event: ParsedLogEvent | None = None
+    in_py_traceback = False
+    pending_py_file_ref: str | None = None
+    py_tb_trace_id: str | None = None
 
     for idx, raw in enumerate(lines, start=1):
         line = raw.rstrip("\r\n")
@@ -162,6 +181,30 @@ def parse_log_lines(lines: Iterable[str]) -> ParseResult:
         json_event = _parse_json_line(line, idx, redacted_line, was_redacted)
         if json_event is not None:
             event = json_event
+            in_py_traceback = False
+        elif _SPRING_LOG_RE.match(redacted_line):
+            smatch = _SPRING_LOG_RE.match(redacted_line)
+            assert smatch is not None
+            ts = _parse_timestamp(smatch.group("timestamp"))
+            sev = _normalize_severity(smatch.group("severity"))
+            svc = smatch.group("logger").split(".")[-1]
+            msg = smatch.group("message").strip()
+            trace_id, exc_type, file_ref = _extract_metadata(msg)
+            event = ParsedLogEvent(
+                line_number=idx,
+                raw_line=redacted_line,
+                timestamp=ts,
+                severity="DEBUG" if sev == "TRACE" else sev,
+                service=svc,
+                message=msg,
+                normalized_message=normalize_message(msg),
+                exception_type=exc_type,
+                file_ref=file_ref,
+                trace_id=trace_id,
+                was_redacted=was_redacted,
+                is_malformed=ts is None,
+            )
+            in_py_traceback = False
         else:
             # 2. Try standard plain-text log
             match = _PLAIN_LOG_RE.match(redacted_line)
@@ -185,6 +228,79 @@ def parse_log_lines(lines: Iterable[str]) -> ParseResult:
                     was_redacted=was_redacted,
                     is_malformed=ts is None,
                     parse_error="Invalid timestamp format" if ts is None else None,
+                )
+                in_py_traceback = False
+            elif _PY_TRACEBACK_HDR_RE.match(redacted_line.strip()):
+                in_py_traceback = True
+                pending_py_file_ref = None
+                py_tb_trace_id = (last_event.trace_id if (last_event and last_event.trace_id) else f"py-tb-{idx}")
+                event = ParsedLogEvent(
+                    line_number=idx,
+                    raw_line=redacted_line,
+                    timestamp=last_ts or datetime.now(timezone.utc),
+                    severity="INFO",
+                    service=last_event.service if last_event else "python-app",
+                    message=redacted_line.strip(),
+                    normalized_message="Traceback (most recent call last):",
+                    trace_id=py_tb_trace_id,
+                    was_redacted=was_redacted,
+                )
+            elif in_py_traceback and _PY_FILE_LINE_RE.match(redacted_line):
+                fmatch = _PY_FILE_LINE_RE.match(redacted_line)
+                assert fmatch is not None
+                fname = Path(fmatch.group("filepath")).name
+                pending_py_file_ref = f"{fname}:{fmatch.group('lineno')}"
+                event = ParsedLogEvent(
+                    line_number=idx,
+                    raw_line=redacted_line,
+                    timestamp=last_ts or datetime.now(timezone.utc),
+                    severity="INFO",
+                    service=last_event.service if last_event else "python-app",
+                    message=redacted_line.strip(),
+                    normalized_message=normalize_message(redacted_line.strip()),
+                    file_ref=pending_py_file_ref,
+                    trace_id=py_tb_trace_id,
+                    was_redacted=was_redacted,
+                )
+            elif _PY_OR_NODE_EXC_RE.match(redacted_line.strip()):
+                ematch = _PY_OR_NODE_EXC_RE.match(redacted_line.strip())
+                assert ematch is not None
+                exc_name = ematch.group("exception").split(".")[-1]
+                default_svc = "python-app" if in_py_traceback else "node-app"
+                event = ParsedLogEvent(
+                    line_number=idx,
+                    raw_line=redacted_line,
+                    timestamp=last_ts or datetime.now(timezone.utc),
+                    severity="ERROR",
+                    service=last_event.service if last_event else default_svc,
+                    message=redacted_line.strip(),
+                    normalized_message=normalize_message(redacted_line.strip()),
+                    exception_type=exc_name,
+                    file_ref=pending_py_file_ref,
+                    trace_id=py_tb_trace_id or (last_event.trace_id if last_event else None),
+                    was_redacted=was_redacted,
+                )
+                in_py_traceback = False
+                pending_py_file_ref = None
+                py_tb_trace_id = None
+            elif _NODE_STACK_LINE_RE.match(redacted_line) and last_event is not None:
+                nmatch = _NODE_STACK_LINE_RE.match(redacted_line)
+                assert nmatch is not None
+                file_ref = f"{Path(nmatch.group('filepath')).name}:{nmatch.group('lineno')}"
+                if not last_event.file_ref:
+                    last_event.file_ref = file_ref
+                event = ParsedLogEvent(
+                    line_number=idx,
+                    raw_line=redacted_line,
+                    timestamp=last_event.timestamp,
+                    severity=last_event.severity,
+                    service=last_event.service,
+                    message=redacted_line.strip(),
+                    normalized_message=normalize_message(redacted_line.strip()),
+                    exception_type=last_event.exception_type,
+                    file_ref=file_ref,
+                    trace_id=last_event.trace_id,
+                    was_redacted=was_redacted,
                 )
             elif _JAVA_EXC_HEADER_RE.match(redacted_line):
                 jmatch = _JAVA_EXC_HEADER_RE.match(redacted_line)
@@ -224,7 +340,24 @@ def parse_log_lines(lines: Iterable[str]) -> ParseResult:
                     trace_id=last_event.trace_id,
                     was_redacted=was_redacted,
                 )
+            elif in_py_traceback and redacted_line.startswith((" ", "\t")):
+                # Indented source line inside a Python traceback (e.g. "    return total / count")
+                event = ParsedLogEvent(
+                    line_number=idx,
+                    raw_line=redacted_line,
+                    timestamp=last_ts or datetime.now(timezone.utc),
+                    severity="INFO",
+                    service=last_event.service if last_event else "python-app",
+                    message=redacted_line.strip(),
+                    normalized_message=normalize_message(redacted_line.strip()),
+                    file_ref=pending_py_file_ref,
+                    trace_id=py_tb_trace_id,
+                    was_redacted=was_redacted,
+                )
             else:
+                in_py_traceback = False
+                pending_py_file_ref = None
+                py_tb_trace_id = None
                 # 3. Malformed line — preserve raw line safely
                 event = ParsedLogEvent(
                     line_number=idx,

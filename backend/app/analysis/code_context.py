@@ -30,6 +30,8 @@ def _find_safe_file(filename: str, root: Path) -> Path | None:
     clean_name = Path(filename).name
     if not clean_name or clean_name in (".", ".."):
         return None
+    if not root.exists():
+        return None
     resolved_root = root.resolve()
 
     # Exact alias mapping for Java demo (OrderService.java -> OrderServiceDemo.java if needed)
@@ -37,6 +39,7 @@ def _find_safe_file(filename: str, root: Path) -> Path | None:
     if clean_name == "OrderService.java":
         candidates.append("OrderServiceDemo.java")
 
+    skip_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
     for target_name in candidates:
         for match in resolved_root.rglob(target_name):
             try:
@@ -44,7 +47,7 @@ def _find_safe_file(filename: str, root: Path) -> Path | None:
                 resolved.relative_to(resolved_root)
             except ValueError:
                 continue
-            if resolved.is_file() and ".git" not in resolved.parts and "node_modules" not in resolved.parts:
+            if resolved.is_file() and not (skip_dirs & set(resolved.parts)):
                 return resolved
     return None
 
@@ -66,7 +69,11 @@ def _get_recent_commits(file_path: Path, root: Path, limit: int = 3) -> list[str
         return []
 
 
-def resolve_code_context(file_ref: str, context_lines: int = 4) -> CodeContextResult | None:
+def resolve_code_context(
+    file_ref: str,
+    context_lines: int = 4,
+    project_root: str | Path | None = None,
+) -> CodeContextResult | None:
     """Resolve `OrderService.java:25` into a code snippet and recent git commits."""
     if ":" not in file_ref:
         return None
@@ -76,8 +83,19 @@ def resolve_code_context(file_ref: str, context_lines: int = 4) -> CodeContextRe
     except ValueError:
         return None
 
-    root = settings.repo_root
-    matched = _find_safe_file(raw_file, root)
+    roots: list[Path] = []
+    if project_root:
+        roots.append(Path(project_root))
+    roots.append(settings.repo_root)
+
+    matched: Path | None = None
+    used_root: Path = settings.repo_root
+    for r in roots:
+        found = _find_safe_file(raw_file, r)
+        if found is not None:
+            matched = found
+            used_root = r
+            break
     if not matched:
         return None
 
@@ -91,8 +109,8 @@ def resolve_code_context(file_ref: str, context_lines: int = 4) -> CodeContextRe
         CodeLine(line_number=i, content=lines[i - 1], is_target=(i == target_line))
         for i in range(start, end + 1)
     ]
-    rel_path = str(matched.relative_to(root.resolve())).replace("\\", "/")
-    commits = _get_recent_commits(matched, root)
+    rel_path = str(matched.relative_to(used_root.resolve())).replace("\\", "/")
+    commits = _get_recent_commits(matched, used_root)
     return CodeContextResult(
         file_ref=file_ref,
         resolved_path=rel_path,
