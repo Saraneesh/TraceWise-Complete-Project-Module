@@ -35,6 +35,9 @@ from ..schemas import (
     IncidentSummaryOut,
     LogEventOut,
     RetentionPurgeOut,
+    RunTargetIn,
+    RunTargetOut,
+    RunnableTargetOut,
     ServiceDependencyIn,
     ServiceStatOut,
     TimelineBucketOut,
@@ -47,9 +50,10 @@ from ..schemas import (
     WorkspaceOut,
     WorkspaceSummaryOut,
 )
+from ..project_runner import discover_runnable_targets, run_safe_project_command
 from ..security import generate_api_token, get_current_user_optional
 from ..watcher_manager import discover_log_files, scan_watched_project
-from .routes_uploads import _ensure_default_workspace
+from .routes_uploads import _ensure_default_workspace, _ingest_log_text
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
@@ -471,3 +475,79 @@ def update_ai_config(workspace_id: int, payload: AiConfigIn) -> AiConfigOut:
     settings.openai_base_url = payload.base_url.strip() or settings.openai_base_url
     settings.openai_model = payload.model.strip() or settings.openai_model
     return get_ai_config(workspace_id)
+
+
+@router.get("/{workspace_id}/runner/targets", response_model=list[RunnableTargetOut])
+def list_runnable_targets(workspace_id: int, db: Session = Depends(get_db)) -> list[RunnableTargetOut]:
+    """Discover safe runnable entrypoints (Python, Java, Node, pytest) in the connected project."""
+    watch = db.query(WatchedProject).filter(WatchedProject.workspace_id == workspace_id).first()
+    if not watch or not watch.project_path:
+        return []
+    return [
+        RunnableTargetOut(
+            label=t.label,
+            kind=t.kind,
+            command=t.command,
+            rel_path=t.rel_path,
+        )
+        for t in discover_runnable_targets(watch.project_path)
+    ]
+
+
+@router.post("/{workspace_id}/runner/execute", response_model=RunTargetOut)
+def execute_runnable_target(
+    workspace_id: int,
+    payload: RunTargetIn,
+    db: Session = Depends(get_db),
+) -> RunTargetOut:
+    """Run an allowlisted project command in a bounded subprocess and auto-ingest any errors."""
+    _ensure_default_workspace(db, workspace_id)
+    watch = db.query(WatchedProject).filter(WatchedProject.workspace_id == workspace_id).first()
+    if not watch or not watch.project_path:
+        raise HTTPException(status_code=400, detail="Connect a local project folder first")
+
+    try:
+        result = run_safe_project_command(watch.project_path, payload.command)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    before_max_id = (
+        db.query(Incident.id)
+        .filter(Incident.workspace_id == workspace_id)
+        .order_by(Incident.id.desc())
+        .first()
+    )
+    prev_max = before_max_id[0] if before_max_id else 0
+
+    incidents_created = 0
+    new_incident_ids: list[int] = []
+    if result.combined_log.strip():
+        ingest_res = _ingest_log_text(
+            db=db,
+            workspace_id=workspace_id,
+            filename=f"runner_{result.command.split()[0]}.log",
+            storage_path=watch.project_path,
+            text=result.combined_log,
+        )
+        incidents_created = ingest_res.incidents_created
+        if incidents_created > 0:
+            rows = (
+                db.query(Incident.id)
+                .filter(Incident.workspace_id == workspace_id, Incident.id > prev_max)
+                .order_by(Incident.id.asc())
+                .all()
+            )
+            new_incident_ids = [r[0] for r in rows]
+
+    preview = result.combined_log.strip()
+    if len(preview) > 1200:
+        preview = preview[-1200:]
+
+    return RunTargetOut(
+        command=result.command,
+        exit_code=result.exit_code,
+        timed_out=result.timed_out,
+        output_preview=preview,
+        incidents_created=incidents_created,
+        incident_ids=new_incident_ids,
+    )

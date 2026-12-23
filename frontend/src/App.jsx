@@ -262,6 +262,11 @@ export default function App() {
   const [aiApiKeyInput, setAiApiKeyInput] = useState("");
   const [aiBaseUrlInput, setAiBaseUrlInput] = useState("https://generativelanguage.googleapis.com/v1beta/openai");
   const [aiModelInput, setAiModelInput] = useState("gemini-2.0-flash");
+  const [runnableTargets, setRunnableTargets] = useState([]);
+  const [runningTargetCmd, setRunningTargetCmd] = useState("");
+  const [lastRunResult, setLastRunResult] = useState(null);
+  const [unifiedDiff, setUnifiedDiff] = useState(null);
+  const [applyingFix, setApplyingFix] = useState(false);
 
   function showToast(msg) {
     setToast(msg);
@@ -278,11 +283,12 @@ export default function App() {
   }, [theme]);
 
   async function openIncident(incId, switchToAssistant = true) {
-    const [detRes, tlRes, ctxRes, fixRes] = await Promise.all([
+    const [detRes, tlRes, ctxRes, fixRes, diffRes] = await Promise.all([
       fetch(`${API_BASE}/incidents/${incId}`),
       fetch(`${API_BASE}/incidents/${incId}/timeline`),
       fetch(`${API_BASE}/incidents/${incId}/code-context`),
       fetch(`${API_BASE}/incidents/${incId}/fix-suggestions`),
+      fetch(`${API_BASE}/incidents/${incId}/diff`),
     ]);
     if (detRes.ok) {
       const det = await detRes.json();
@@ -294,13 +300,14 @@ export default function App() {
     if (tlRes.ok) setTimeline(await tlRes.json());
     if (ctxRes.ok) setCodeContext(await ctxRes.json());
     if (fixRes.ok) setFixSuggestion(await fixRes.json());
+    setUnifiedDiff(diffRes.ok ? await diffRes.json() : null);
     setChatHistory([]);
     setConfirmedCandId(null);
     if (switchToAssistant) setView("assistant");
   }
 
   async function loadWorkspaceData(wsId, autoOpenLatest = false) {
-    const [wsRes, incRes, tokRes, hookRes, alertRes, anaRes, evRes, watchRes, aiRes] = await Promise.all([
+    const [wsRes, incRes, tokRes, hookRes, alertRes, anaRes, evRes, watchRes, aiRes, tgtRes] = await Promise.all([
       fetch(`${API_BASE}/workspaces/${wsId}`),
       fetch(`${API_BASE}/incidents?workspace_id=${wsId}`),
       fetch(`${API_BASE}/workspaces/${wsId}/tokens`),
@@ -310,6 +317,7 @@ export default function App() {
       fetch(`${API_BASE}/workspaces/${wsId}/events?limit=200`),
       fetch(`${API_BASE}/workspaces/${wsId}/watcher`),
       fetch(`${API_BASE}/workspaces/${wsId}/ai-config`),
+      fetch(`${API_BASE}/workspaces/${wsId}/runner/targets`),
     ]);
     if (wsRes.ok) setWorkspace(await wsRes.json());
     if (tokRes.ok) setTokens(await tokRes.json());
@@ -317,6 +325,7 @@ export default function App() {
     if (alertRes.ok) setAlerts(await alertRes.json());
     if (anaRes.ok) setAnalytics(await anaRes.json());
     if (evRes.ok) setExplorerEvents(await evRes.json());
+    if (tgtRes.ok) setRunnableTargets(await tgtRes.json());
     if (watchRes.ok) {
       const w = await watchRes.json();
       setWatcherInfo(w);
@@ -703,6 +712,70 @@ export default function App() {
     }
   }
 
+  async function handleRunTarget(command) {
+    setRunningTargetCmd(command);
+    setLastRunResult(null);
+    try {
+      const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/runner/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        showToast(d.detail || "Failed to execute target");
+        return;
+      }
+      setLastRunResult(d);
+      await loadWorkspaceData(activeWsId, false);
+      if (d.incident_ids?.length > 0) {
+        await openIncident(d.incident_ids[0], true);
+        showToast(`Caught bug & diagnosed Incident #${d.incident_ids[0]}`);
+      } else if (d.exit_code === 0) {
+        showToast(`Ran cleanly (exit 0) — no errors detected`);
+      } else {
+        showToast(`Command exited with code ${d.exit_code}`);
+      }
+    } finally {
+      setRunningTargetCmd("");
+    }
+  }
+
+  async function handleApplyFix() {
+    if (!selectedIncident) return;
+    setApplyingFix(true);
+    try {
+      const res = await fetch(`${API_BASE}/incidents/${selectedIncident.id}/apply-fix`, {
+        method: "POST",
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        showToast(d.detail || "Failed to apply fix");
+        return;
+      }
+      if (d.applied) {
+        await openIncident(selectedIncident.id, false);
+        showToast(d.message);
+      } else {
+        showToast(d.message || "Automatic patch unavailable for this pattern");
+      }
+    } finally {
+      setApplyingFix(false);
+    }
+  }
+
+  function handleDownloadPatch() {
+    if (!unifiedDiff?.diff_text) return;
+    const blob = new Blob([unifiedDiff.diff_text], { type: "text/x-patch;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `tracewise-incident-${selectedIncident?.id || "fix"}.patch`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Downloaded unified .patch file");
+  }
+
   async function handleSaveAiConfig(e) {
     e.preventDefault();
     const res = await fetch(`${API_BASE}/workspaces/${activeWsId}/ai-config`, {
@@ -912,6 +985,39 @@ export default function App() {
                     </div>
                   </form>
                 )}
+
+                {runnableTargets.length > 0 && (
+                  <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+                    <div className="row">
+                      <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>
+                        Run &amp; Catch Bugs:
+                      </span>
+                      {runnableTargets.map((t) => (
+                        <button
+                          key={t.command}
+                          type="button"
+                          className="chip"
+                          disabled={Boolean(runningTargetCmd)}
+                          title={`${t.command} (${t.rel_path})`}
+                          onClick={() => handleRunTarget(t.command)}
+                        >
+                          {runningTargetCmd === t.command ? "Running..." : `▶ ${t.label}`}
+                        </button>
+                      ))}
+                    </div>
+                    {lastRunResult && (
+                      <div className="diff-run-summary">
+                        <span className={`badge ${lastRunResult.exit_code === 0 ? "badge-ok" : "badge-error"}`}>
+                          exit {lastRunResult.exit_code}{lastRunResult.timed_out ? " (timeout)" : ""}
+                        </span>
+                        <span className="mono">{lastRunResult.command}</span>
+                        <span style={{ color: "var(--muted)" }}>
+                          · {lastRunResult.incidents_created} incident(s) caught
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Unified AI Log Drop / Paste Box */}
@@ -1090,6 +1196,53 @@ export default function App() {
                         <div className="code-block" style={{ padding: 12, fontFamily: "monospace", fontSize: 12, whiteSpace: "pre-wrap" }}>
                           {fixSuggestion.suggested_patch}
                         </div>
+                        {unifiedDiff?.diff_text && (
+                          <div style={{ marginTop: 12 }}>
+                            <div className="row" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                              <span style={{ fontSize: 12, fontWeight: 600, color: "var(--accent-2)" }}>
+                                Unified Diff ({unifiedDiff.file_path}:{unifiedDiff.target_line})
+                              </span>
+                              <div className="row">
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  style={{ padding: "4px 10px", fontSize: 11.5 }}
+                                  onClick={handleDownloadPatch}
+                                >
+                                  Download .patch
+                                </button>
+                                {unifiedDiff.can_apply && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-success"
+                                    style={{ padding: "4px 10px", fontSize: 11.5 }}
+                                    disabled={applyingFix}
+                                    onClick={handleApplyFix}
+                                  >
+                                    {applyingFix ? "Applying..." : "Apply Fix Safely (.bak)"}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="diff-view">
+                              {unifiedDiff.diff_text.split("\n").map((ln, idx) => {
+                                let cls = "diff-line";
+                                if (ln.startsWith("+++") || ln.startsWith("---") || ln.startsWith("@@")) {
+                                  cls += " diff-line-hunk";
+                                } else if (ln.startsWith("+")) {
+                                  cls += " diff-line-add";
+                                } else if (ln.startsWith("-")) {
+                                  cls += " diff-line-del";
+                                }
+                                return (
+                                  <div key={idx} className={cls}>
+                                    {ln || " "}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                         <ul style={{ margin: "12px 0 0", paddingLeft: 18, fontSize: 13, color: "var(--muted)" }}>
                           {fixSuggestion.verification_steps.map((s, i) => (
                             <li key={i} style={{ marginBottom: 4 }}>{renderInlineTokens(s)}</li>

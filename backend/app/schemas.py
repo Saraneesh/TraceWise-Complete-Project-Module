@@ -320,3 +320,39 @@ class AiConfigOut(BaseModel):
     configured: bool
     base_url: str
     model: str
+
+
+class RunnableTargetOut(BaseModel):
+    label: str
+    kind: str
+    command: str
+    rel_path: str
+
+
+class RunTargetIn(BaseModel):
+    command: str = Field(min_length=1, max_length=300)
+
+
+class RunTargetOut(BaseModel):
+    command: str
+    exit_code: int
+    timed_out: bool
+    output_preview: str
+    incidents_created: int
+    incident_ids: list[int]
+
+
+class UnifiedDiffOut(BaseModel):
+    file_path: str
+    target_line: int
+    diff_text: str
+    can_apply: bool
+    summary: str
+
+
+class ApplyFixOut(BaseModel):
+    applied: bool
+    file_path: str
+    backup_path: str
+    diff_text: str
+    message: str

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..analysis.ai_chat import answer_incident_question
 from ..analysis.code_context import resolve_code_context
 from ..analysis.fix_advisor import build_fix_suggestion
+from ..analysis.patch_applier import apply_unified_fix, build_unified_diff
 from ..analysis.scoring import DEFAULT_WEIGHTS
 from ..database import get_db
 from ..models import (
@@ -24,6 +25,7 @@ from ..models import (
 )
 from ..schemas import (
     AnalysisReportOut,
+    ApplyFixOut,
     CodeContextItemOut,
     CodeLineOut,
     FeedbackIn,
@@ -37,6 +39,7 @@ from ..schemas import (
     LogEventOut,
     RootCauseCandidateOut,
     RootCauseResponseOut,
+    UnifiedDiffOut,
 )
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
@@ -446,4 +449,94 @@ def ask_incident_ai(
         cited_event_ids=reply.cited_event_ids,
         suggested_followups=reply.suggested_followups,
         mode=reply.mode,
+    )
+
+
+def _resolve_incident_patch_target(db: Session, incident_id: int):
+    inc = db.query(Incident).filter(Incident.id == incident_id).first()
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    top_cand = (
+        db.query(RootCauseCandidate)
+        .filter(RootCauseCandidate.incident_id == incident_id)
+        .order_by(RootCauseCandidate.rank.asc())
+        .first()
+    )
+    events = (
+        db.query(LogEvent)
+        .join(IncidentEvent, IncidentEvent.event_id == LogEvent.id)
+        .filter(IncidentEvent.incident_id == incident_id)
+        .order_by(LogEvent.timestamp.asc(), LogEvent.line_number.asc())
+        .all()
+    )
+    project_root = _get_workspace_project_root(db, inc.workspace_id)
+    refs: list[str] = []
+    if top_cand:
+        cand_ev = next((ev for ev in events if ev.id == top_cand.event_id), None)
+        if cand_ev and cand_ev.file_ref:
+            refs.append(cand_ev.file_ref)
+    for ev in events:
+        if ev.file_ref and ev.file_ref not in refs:
+            refs.append(ev.file_ref)
+
+    resolved_ctx = None
+    target_ref = ""
+    for ref in refs:
+        ctx = resolve_code_context(ref, project_root=project_root)
+        if ctx is not None:
+            resolved_ctx = ctx
+            target_ref = ref
+            break
+
+    exc_type = ""
+    if top_cand:
+        for ev in events:
+            if ev.id == top_cand.event_id and ev.exception_type:
+                exc_type = ev.exception_type
+                break
+    if not exc_type:
+        for ev in events:
+            if ev.exception_type:
+                exc_type = ev.exception_type
+                break
+    if not exc_type:
+        exc_type = inc.title
+    return inc, resolved_ctx, target_ref, exc_type, project_root
+
+
+@router.get("/{incident_id}/diff", response_model=UnifiedDiffOut)
+def get_incident_unified_diff(incident_id: int, db: Session = Depends(get_db)) -> UnifiedDiffOut:
+    """Return a Git-style unified diff preview for the failing source line."""
+    _, resolved_ctx, _, exc_type, project_root = _resolve_incident_patch_target(db, incident_id)
+    diff = build_unified_diff(resolved_ctx, exc_type, project_root=project_root)
+    if diff is None:
+        return UnifiedDiffOut(
+            file_path="",
+            target_line=0,
+            diff_text="",
+            can_apply=False,
+            summary="No local source file resolved for unified diff.",
+        )
+    return UnifiedDiffOut(
+        file_path=diff.file_path,
+        target_line=diff.target_line,
+        diff_text=diff.diff_text,
+        can_apply=diff.can_apply,
+        summary=diff.summary,
+    )
+
+
+@router.post("/{incident_id}/apply-fix", response_model=ApplyFixOut)
+def apply_incident_unified_fix(incident_id: int, db: Session = Depends(get_db)) -> ApplyFixOut:
+    """Safely apply the generated unified fix locally after creating a .tracewise.bak backup."""
+    _, resolved_ctx, target_ref, exc_type, project_root = _resolve_incident_patch_target(db, incident_id)
+    if not target_ref or resolved_ctx is None:
+        raise HTTPException(status_code=400, detail="No local source file referenced by this incident")
+    res = apply_unified_fix(target_ref, exc_type, project_root=project_root)
+    return ApplyFixOut(
+        applied=res.applied,
+        file_path=res.file_path,
+        backup_path=res.backup_path,
+        diff_text=res.diff_text,
+        message=res.message,
     )

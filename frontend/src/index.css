@@ -584,3 +584,43 @@ td {
   .layout { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
 }
+
+.diff-view {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.diff-line {
+  padding: 2px 12px;
+  white-space: pre;
+}
+
+.diff-line-hunk {
+  color: var(--accent-2);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.diff-line-add {
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--ok);
+}
+
+.diff-line-del {
+  background: rgba(244, 63, 94, 0.14);
+  color: var(--error);
+}
+
+.diff-run-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 12px;
+}
