@@ -14,10 +14,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: Install Python dependencies
         run: pip install -r requirements.txt
       - name: Run unit and API tests
-        run: pytest tests/ -v
+        run: python -m pytest tests/ -v
       - name: Run 30-scenario evaluation benchmark
         run: python -m eval.run_eval
       - name: Smoke test CLI analyze
